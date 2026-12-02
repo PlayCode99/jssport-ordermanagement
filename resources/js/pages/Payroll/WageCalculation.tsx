@@ -511,9 +511,13 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                             return (
                                 <div
                                     key={sheet.key}
-                                    className="overflow-hidden rounded-xl border border-slate-200"
+                                    // No overflow-hidden: it clipped the staff
+                                    // picker, eating its search box and first
+                                    // name. The header rounds its own corners
+                                    // instead, so the card still looks right.
+                                    className="rounded-xl border border-slate-200"
                                 >
-                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-4 py-3">
                                         <div>
                                             <p className="text-base font-semibold text-slate-900">
                                                 {sheet.label}
@@ -777,7 +781,7 @@ function WageItemRow({
                         </Button>
 
                         {isPickerOpen ? (
-                            <div className="absolute right-0 bottom-full z-20 mb-1 w-64 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
+                            <div className="absolute top-full right-0 z-20 mt-1 w-64 rounded-lg border border-slate-200 bg-white p-2 shadow-lg">
                                 <Input
                                     autoFocus
                                     value={keyword}
