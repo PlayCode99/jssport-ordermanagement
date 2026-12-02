@@ -5,6 +5,7 @@ import {
     History,
     Loader2,
     Plus,
+    Printer,
     Search,
     Users,
     X,
@@ -30,6 +31,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 
+import { buildWagePrintHtml } from './wagePrint';
 import {
     formatMoney,
     groupBySheet,
@@ -166,6 +168,27 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
 
         setDetail(body);
         setItems(body.items);
+    };
+
+    /**
+     * The wage document, on the same paper the floor already holds. Only
+     * offered once the reading is closed: before that the figures can still
+     * move, and a printed page that goes stale is worse than no page.
+     */
+    const printWageSheet = () => {
+        if (detail === null) {
+            return;
+        }
+
+        const printWindow = window.open('', '_blank', 'width=1200,height=900');
+
+        if (!printWindow) {
+            return;
+        }
+
+        printWindow.document.write(buildWagePrintHtml(detail, '#1e3a8a'));
+        printWindow.document.close();
+        printWindow.focus();
     };
 
     const closeDetail = () => {
@@ -557,13 +580,23 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                 บิลนี้ปิดงานแล้ว ตัวเลขถูกบันทึกไว้ตายตัว
                                 ไม่เปลี่ยนตามตารางราคาอีก
                             </p>
-                            <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => setReopened(true)}
-                            >
-                                แก้ไขย้อนหลัง
-                            </Button>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                    size="sm"
+                                    onClick={printWageSheet}
+                                    className="gap-1"
+                                >
+                                    <Printer className="size-4" />
+                                    พิมพ์ใบจ่ายค่าแรง
+                                </Button>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => setReopened(true)}
+                                >
+                                    แก้ไขย้อนหลัง
+                                </Button>
+                            </div>
                         </div>
                     ) : null}
 
