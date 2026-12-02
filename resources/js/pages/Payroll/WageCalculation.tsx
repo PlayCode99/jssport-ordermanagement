@@ -8,7 +8,7 @@ import {
     Users,
     X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -697,6 +697,40 @@ function WageItemRow({
 }) {
     const [isPickerOpen, setIsPickerOpen] = useState(false);
     const [keyword, setKeyword] = useState('');
+    const pickerRef = useRef<HTMLDivElement>(null);
+
+    /**
+     * A picker with no way out is a trap: this one could only be shut by
+     * finding the same button again. Clicking anywhere else closes it, and
+     * so does Escape — stopped from travelling on, or it would take the
+     * whole dialog with it and lose everything ticked so far.
+     */
+    useEffect(() => {
+        if (!isPickerOpen) {
+            return;
+        }
+
+        const onPointerDown = (event: PointerEvent) => {
+            if (!pickerRef.current?.contains(event.target as Node)) {
+                setIsPickerOpen(false);
+            }
+        };
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.stopPropagation();
+                setIsPickerOpen(false);
+            }
+        };
+
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('keydown', onKeyDown, true);
+        };
+    }, [isPickerOpen]);
 
     const chosen = staff.filter((person) => item.staff_ids.includes(person.id));
     // Somebody already named on this step stays pickable even once switched
@@ -768,7 +802,7 @@ function WageItemRow({
                 ))}
 
                 {!locked ? (
-                    <div className="relative">
+                    <div className="relative" ref={pickerRef}>
                         <Button
                             size="sm"
                             variant="outline"
@@ -808,9 +842,13 @@ function WageItemRow({
                                                 <button
                                                     key={person.id}
                                                     type="button"
-                                                    onClick={() =>
-                                                        onToggleStaff(person.id)
-                                                    }
+                                                    onClick={() => {
+                                                        onToggleStaff(
+                                                            person.id,
+                                                        );
+                                                        setIsPickerOpen(false);
+                                                        setKeyword('');
+                                                    }}
                                                     className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm hover:bg-slate-100 ${picked ? 'font-semibold text-slate-900' : 'text-slate-700'}`}
                                                 >
                                                     <span className="min-w-0 truncate">
