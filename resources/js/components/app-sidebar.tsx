@@ -258,6 +258,19 @@ export function AppSidebar() {
                     href: '/settings/data/job-names',
                 },
                 {
+                    // Who to pay, and what the floor calls their job. Apart
+                    // from จัดการผู้ใช้งาน below: a sewing hand is paid by
+                    // the piece and most of them never sign in.
+                    title: 'พนักงานตัดเย็บ',
+                    href: '/settings/data/sewing-staff',
+                    children: [
+                        {
+                            title: 'ตำแหน่ง',
+                            href: '/settings/data/sewing-positions',
+                        },
+                    ],
+                },
+                {
                     title: 'ไซซ์เด็ก',
                     href: '/settings/data/size-kids',
                 },

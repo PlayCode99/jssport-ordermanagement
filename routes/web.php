@@ -17,6 +17,8 @@ use App\Http\Controllers\Settings\EmbroideryTeamController;
 use App\Http\Controllers\Settings\HeatPressMachineController;
 use App\Http\Controllers\Settings\ProductionDailySettingController;
 use App\Http\Controllers\Settings\ScreenTeamController;
+use App\Http\Controllers\Settings\SewingPositionController;
+use App\Http\Controllers\Settings\SewingStaffController;
 use App\Http\Controllers\Settings\SewingTeamController;
 use App\Http\Controllers\ShirtCatalogController;
 use App\Http\Controllers\Teams\TeamInvitationController;
@@ -94,6 +96,17 @@ Route::middleware(['auth'])->group(function () {
     Route::post('settings/data/heat-press-machines', [HeatPressMachineController::class, 'store'])->name('settings.data.heat-press-machines.store');
     Route::put('settings/data/heat-press-machines/{heatPressMachine}', [HeatPressMachineController::class, 'update'])->name('settings.data.heat-press-machines.update');
     Route::delete('settings/data/heat-press-machines/{heatPressMachine}', [HeatPressMachineController::class, 'destroy'])->name('settings.data.heat-press-machines.destroy');
+    // Who cuts and sews, and what the floor calls their job. Kept apart from
+    // the *_teams tables above: a team is who a job went to, this is who to
+    // pay, and most of these people never sign in to anything.
+    Route::get('settings/data/sewing-positions', [SewingPositionController::class, 'index'])->name('settings.data.sewing-positions.index');
+    Route::post('settings/data/sewing-positions', [SewingPositionController::class, 'store'])->name('settings.data.sewing-positions.store');
+    Route::put('settings/data/sewing-positions/{sewingPosition}', [SewingPositionController::class, 'update'])->name('settings.data.sewing-positions.update');
+    Route::delete('settings/data/sewing-positions/{sewingPosition}', [SewingPositionController::class, 'destroy'])->name('settings.data.sewing-positions.destroy');
+    Route::get('settings/data/sewing-staff', [SewingStaffController::class, 'index'])->name('settings.data.sewing-staff.index');
+    Route::post('settings/data/sewing-staff', [SewingStaffController::class, 'store'])->name('settings.data.sewing-staff.store');
+    Route::put('settings/data/sewing-staff/{sewingStaff}', [SewingStaffController::class, 'update'])->name('settings.data.sewing-staff.update');
+    Route::delete('settings/data/sewing-staff/{sewingStaff}', [SewingStaffController::class, 'destroy'])->name('settings.data.sewing-staff.destroy');
     Route::get('settings/data/production-capacity', [ProductionDailySettingController::class, 'index'])->name('settings.data.production-capacity.index');
     Route::put('settings/data/production-capacity', [ProductionDailySettingController::class, 'update'])->name('settings.data.production-capacity.update');
     // The lengths a garment is cut to, which the shop maintains itself:
