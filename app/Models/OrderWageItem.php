@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $quantity
  * @property string $total_wage
  * @property bool $is_done
+ * @property bool $is_manual
  * @property int $display_order
  */
 class OrderWageItem extends Model
@@ -35,6 +36,7 @@ class OrderWageItem extends Model
         'quantity',
         'total_wage',
         'is_done',
+        'is_manual',
         'display_order',
     ];
 
@@ -45,6 +47,7 @@ class OrderWageItem extends Model
     {
         return [
             'is_done' => 'boolean',
+            'is_manual' => 'boolean',
             'quantity' => 'integer',
             'display_order' => 'integer',
             'unit_price' => 'decimal:2',

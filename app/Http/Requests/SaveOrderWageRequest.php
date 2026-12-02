@@ -32,6 +32,15 @@ class SaveOrderWageRequest extends FormRequest
             'items.*.is_done' => ['required', 'boolean'],
             'items.*.staff_ids' => ['present', 'array'],
             'items.*.staff_ids.*' => ['integer', 'exists:sewing_staff,id'],
+            // A step somebody typed in, because the rate card did not list
+            // the work. Its name, sheet and rate come from the form — the
+            // costing has nothing to say about it — so those are the only
+            // fields on this screen that are taken at their word, and only
+            // for a step flagged as typed.
+            'items.*.is_manual' => ['sometimes', 'boolean'],
+            'items.*.sheet_label' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'items.*.unit_price' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:999999'],
+            'items.*.quantity' => ['sometimes', 'nullable', 'integer', 'min:0', 'max:999999'],
             // False keeps it รอคำนวนบิล so half-read work survives being
             // walked away from; true closes it at เสร็จสิ้น.
             'complete' => ['required', 'boolean'],

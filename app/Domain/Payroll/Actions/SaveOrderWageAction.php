@@ -52,6 +52,13 @@ class SaveOrderWageAction
                 : $this->liveCatalogue($order);
 
             $posted = $this->postedByStep($rows);
+
+            // Steps the rate card never listed. They cannot come from the
+            // costing, so they are carried on the reading itself — for this
+            // bill only, which is why they are flagged.
+            foreach ($this->typedSteps($rows) as $stepKey => $step) {
+                $catalogue[$stepKey] ??= $step;
+            }
             $knownStaffIds = SewingStaff::query()->pluck('id')->map(fn ($id): int => (int) $id)->all();
 
             $total = 0.0;
@@ -78,6 +85,7 @@ class SaveOrderWageAction
                         'quantity' => $step['quantity'],
                         'total_wage' => $step['total_wage'],
                         'is_done' => $isDone,
+                        'is_manual' => (bool) ($step['is_manual'] ?? false),
                         'display_order' => $step['display_order'],
                     ],
                 );
@@ -195,10 +203,57 @@ class SaveOrderWageAction
                 'quantity' => (int) $item->quantity,
                 'total_wage' => (float) $item->total_wage,
                 'display_order' => (int) $item->display_order,
+                'is_manual' => (bool) $item->is_manual,
             ];
         }
 
         return $catalogue;
+    }
+
+    /**
+     * The steps on this reading that the costing knows nothing about.
+     *
+     * Their rate and count are read from the form, because there is nowhere
+     * else to read them from. Everything the costing does produce is still
+     * priced by the costing, so a typed figure can never overwrite a real
+     * one: a name that already exists on the sheet is ignored here.
+     *
+     * @param  array<int, array<string, mixed>>  $rows
+     * @return array<string, array<string, mixed>>
+     */
+    private function typedSteps(array $rows): array
+    {
+        $typed = [];
+        $order = 9000;
+
+        foreach ($rows as $row) {
+            if (! (bool) ($row['is_manual'] ?? false)) {
+                continue;
+            }
+
+            $sheetKey = trim((string) ($row['sheet_key'] ?? ''));
+            $name = trim((string) ($row['operation_name'] ?? ''));
+
+            if ($sheetKey === '' || $name === '') {
+                continue;
+            }
+
+            $unitPrice = round((float) ($row['unit_price'] ?? 0), 2);
+            $quantity = max(0, (int) ($row['quantity'] ?? 0));
+
+            $typed[$sheetKey.'|'.$name] = [
+                'sheet_key' => $sheetKey,
+                'sheet_label' => trim((string) ($row['sheet_label'] ?? '')) ?: $sheetKey,
+                'operation_name' => $name,
+                'unit_price' => $unitPrice,
+                'quantity' => $quantity,
+                'total_wage' => round($unitPrice * $quantity, 2),
+                'display_order' => $order++,
+                'is_manual' => true,
+            ];
+        }
+
+        return $typed;
     }
 
     /**

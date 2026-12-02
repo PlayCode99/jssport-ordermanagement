@@ -70,6 +70,7 @@ class ShowOrderWageAction
                 'quantity' => (int) $item->quantity,
                 'total_wage' => (float) $item->total_wage,
                 'is_done' => (bool) $item->is_done,
+                'is_manual' => (bool) $item->is_manual,
                 'staff_ids' => $item->assignments
                     ->map(fn ($assignment): int => (int) $assignment->sewing_staff_id)
                     ->values()
@@ -86,25 +87,69 @@ class ShowOrderWageAction
     {
         // What was ticked last time, by the step it was ticked against.
         $saved = [];
+        $typed = [];
 
         foreach ($calculation?->items ?? [] as $item) {
-            $saved[$item->sheet_key.'|'.$item->operation_name] = [
+            $key = $item->sheet_key.'|'.$item->operation_name;
+            $staffIds = $item->assignments
+                ->map(fn ($assignment): int => (int) $assignment->sewing_staff_id)
+                ->values()
+                ->all();
+
+            $saved[$key] = [
                 'is_done' => (bool) $item->is_done,
-                'staff_ids' => $item->assignments
-                    ->map(fn ($assignment): int => (int) $assignment->sewing_staff_id)
-                    ->values()
-                    ->all(),
+                'staff_ids' => $staffIds,
             ];
+
+            // A typed step is not in the costing, so rebuilding the list
+            // from the costing would simply lose it. Saving a half-read
+            // sheet and coming back to it must not quietly drop the work
+            // somebody added because the rate card had no name for it.
+            if ($item->is_manual) {
+                $typed[$key] = [
+                    'sheet_key' => (string) $item->sheet_key,
+                    'sheet_label' => (string) $item->sheet_label,
+                    'operation_name' => (string) $item->operation_name,
+                    'unit_price' => (float) $item->unit_price,
+                    'quantity' => (int) $item->quantity,
+                    'total_wage' => (float) $item->total_wage,
+                    'display_order' => (int) $item->display_order,
+                    'is_manual' => true,
+                    'is_done' => (bool) $item->is_done,
+                    'staff_ids' => $staffIds,
+                ];
+            }
         }
 
-        return array_map(static function (array $row) use ($saved): array {
+        $live = array_map(static function (array $row) use ($saved): array {
             $previous = $saved[$row['sheet_key'].'|'.$row['operation_name']] ?? null;
 
             return $row + [
                 'is_done' => (bool) ($previous['is_done'] ?? false),
+                'is_manual' => false,
                 'staff_ids' => $previous['staff_ids'] ?? [],
             ];
         }, $this->sheetBuilder->execute($order));
+
+        // Typed steps sit after the costing's own, under their sheet.
+        foreach ($typed as $key => $step) {
+            $alreadyPriced = array_filter(
+                $live,
+                static fn (array $row): bool => $key === $row['sheet_key'].'|'.$row['operation_name'],
+            );
+
+            if ($alreadyPriced === []) {
+                $live[] = $step;
+            }
+        }
+
+        usort(
+            $live,
+            static fn (array $a, array $b): int => [$a['sheet_key'], $a['display_order']]
+                <=> [$b['sheet_key'], $b['display_order']],
+        );
+
+        return $live;
     }
 
     /**

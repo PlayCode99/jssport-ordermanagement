@@ -29,6 +29,8 @@ export type WageItem = {
     /** unit_price x quantity: what the step is worth before it is shared out. */
     total_wage: number;
     is_done: boolean;
+    /** Typed in on this sheet because the rate card had no name for the work. */
+    is_manual: boolean;
     staff_ids: number[];
 };
 

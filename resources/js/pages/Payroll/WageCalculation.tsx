@@ -4,6 +4,7 @@ import {
     Check,
     History,
     Loader2,
+    Plus,
     Search,
     Users,
     X,
@@ -104,6 +105,17 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
     const [error, setError] = useState<string | null>(null);
     const [showHistory, setShowHistory] = useState(false);
     const [reopened, setReopened] = useState(false);
+    /** The sheet a typed step is being added to, and what is being typed. */
+    const [addingTo, setAddingTo] = useState<{
+        key: string;
+        label: string;
+    } | null>(null);
+    const [newStep, setNewStep] = useState({
+        name: '',
+        price: '',
+        quantity: '',
+    });
+    const [addError, setAddError] = useState<string | null>(null);
 
     const filteredRows = useMemo(() => {
         const keyword = searchTerm.trim().toLowerCase();
@@ -192,6 +204,68 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
         });
     };
 
+    /**
+     * A step the rate card never listed — an alteration, a repair, work
+     * nobody had priced. Without this it simply goes unpaid.
+     */
+    const addTypedStep = () => {
+        if (addingTo === null) {
+            return;
+        }
+
+        const name = newStep.name.trim();
+        const price = Number(newStep.price);
+        const quantity = Number(newStep.quantity);
+
+        if (name === '') {
+            setAddError('กรุณากรอกชื่อรายการ');
+
+            return;
+        }
+
+        if (
+            items.some(
+                (item) =>
+                    item.sheet_key === addingTo.key &&
+                    item.operation_name === name,
+            )
+        ) {
+            setAddError('ใบงานนี้มีรายการชื่อนี้อยู่แล้ว');
+
+            return;
+        }
+
+        if (!Number.isFinite(price) || price < 0) {
+            setAddError('ราคาต้องเป็นตัวเลขไม่ติดลบ');
+
+            return;
+        }
+
+        if (!Number.isInteger(quantity) || quantity < 1) {
+            setAddError('จำนวนต้องเป็นจำนวนเต็มอย่างน้อย 1');
+
+            return;
+        }
+
+        setItems((previous) => [
+            ...previous,
+            {
+                sheet_key: addingTo.key,
+                sheet_label: addingTo.label,
+                operation_name: name,
+                unit_price: price,
+                quantity,
+                total_wage: Math.round(price * quantity * 100) / 100,
+                is_done: true,
+                is_manual: true,
+                staff_ids: [],
+            },
+        ]);
+        setAddingTo(null);
+        setNewStep({ name: '', price: '', quantity: '' });
+        setAddError(null);
+    };
+
     /** Tick, or clear, every step on one sheet at once. */
     const toggleSheet = (sheetKey: string, done: boolean) => {
         setItems((previous) =>
@@ -224,6 +298,17 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                     operation_name: item.operation_name,
                     is_done: item.is_done,
                     staff_ids: item.staff_ids,
+                    // Only a typed step carries its own figures. For every
+                    // other one the server prices it from the bill and
+                    // ignores whatever is sent here.
+                    is_manual: item.is_manual,
+                    ...(item.is_manual
+                        ? {
+                              sheet_label: item.sheet_label,
+                              unit_price: item.unit_price,
+                              quantity: item.quantity,
+                          }
+                        : {}),
                 })),
             }),
         });
@@ -546,6 +631,31 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                                     : 'เลือกทั้งใบ'}
                                             </Button>
                                         ) : null}
+                                        {!isLocked ? (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="gap-1"
+                                                onClick={() => {
+                                                    setAddingTo({
+                                                        key: sheet.key,
+                                                        label: sheet.label,
+                                                    });
+                                                    setNewStep({
+                                                        name: '',
+                                                        price: '',
+                                                        quantity: String(
+                                                            sheet.items[0]
+                                                                ?.quantity ?? 1,
+                                                        ),
+                                                    });
+                                                    setAddError(null);
+                                                }}
+                                            >
+                                                <Plus className="size-4" />
+                                                เพิ่มรายการ
+                                            </Button>
+                                        ) : null}
                                     </div>
 
                                     <div className="divide-y divide-slate-100">
@@ -678,6 +788,122 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                     </div>
                 </DialogContent>
             </Dialog>
+            <Dialog
+                open={addingTo !== null}
+                onOpenChange={(open) => {
+                    if (!open) {
+                        setAddingTo(null);
+                        setAddError(null);
+                    }
+                }}
+            >
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>เพิ่มรายการค่าแรง</DialogTitle>
+                        <DialogDescription>
+                            สำหรับงานที่ยังไม่ได้ตั้งราคาไว้ในเซทราคาใบงาน —
+                            จะมีผลเฉพาะบิลนี้ใบเดียว ถ้าเป็นงานที่ทำประจำ
+                            ควรไปเพิ่มในเซทราคาใบงานด้วย
+                        </DialogDescription>
+                    </DialogHeader>
+
+                    <div className="grid gap-3">
+                        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+                            <p className="text-xs font-semibold text-slate-500">
+                                ใบงาน
+                            </p>
+                            <p className="text-sm font-semibold text-slate-900">
+                                {addingTo?.label}
+                            </p>
+                        </div>
+
+                        <div className="space-y-1">
+                            <label
+                                htmlFor="new_step_name"
+                                className="text-sm font-medium text-slate-700"
+                            >
+                                ชื่อรายการ
+                            </label>
+                            <Input
+                                id="new_step_name"
+                                value={newStep.name}
+                                onChange={(event) =>
+                                    setNewStep((prev) => ({
+                                        ...prev,
+                                        name: event.target.value,
+                                    }))
+                                }
+                                placeholder="เช่น แก้ไขตะเข็บ"
+                            />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                                <label
+                                    htmlFor="new_step_price"
+                                    className="text-sm font-medium text-slate-700"
+                                >
+                                    ราคาต่อตัว
+                                </label>
+                                <Input
+                                    id="new_step_price"
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={newStep.price}
+                                    onChange={(event) =>
+                                        setNewStep((prev) => ({
+                                            ...prev,
+                                            price: event.target.value,
+                                        }))
+                                    }
+                                    placeholder="0.00"
+                                    className="text-right"
+                                />
+                            </div>
+                            <div className="space-y-1">
+                                <label
+                                    htmlFor="new_step_qty"
+                                    className="text-sm font-medium text-slate-700"
+                                >
+                                    จำนวน (ตัว)
+                                </label>
+                                <Input
+                                    id="new_step_qty"
+                                    type="number"
+                                    min={1}
+                                    step="1"
+                                    value={newStep.quantity}
+                                    onChange={(event) =>
+                                        setNewStep((prev) => ({
+                                            ...prev,
+                                            quantity: event.target.value,
+                                        }))
+                                    }
+                                    className="text-right"
+                                />
+                            </div>
+                        </div>
+
+                        {addError ? (
+                            <p className="text-sm text-red-600">{addError}</p>
+                        ) : null}
+                    </div>
+
+                    <DialogFooter>
+                        <Button
+                            variant="outline"
+                            onClick={() => {
+                                setAddingTo(null);
+                                setAddError(null);
+                            }}
+                        >
+                            ยกเลิก
+                        </Button>
+                        <Button onClick={addTypedStep}>เพิ่มรายการ</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
         </>
     );
 }
@@ -769,6 +995,14 @@ function WageItemRow({
                         className={`block text-base leading-snug font-semibold ${item.is_done ? 'text-slate-900' : 'text-slate-500'}`}
                     >
                         {item.operation_name}
+                        {item.is_manual ? (
+                            // Said out loud: this rate was typed on this bill,
+                            // not taken from the rate card, so nobody reads it
+                            // later as a price the shop actually keeps.
+                            <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 align-middle text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                                เพิ่มเอง
+                            </span>
+                        ) : null}
                     </span>
                     <span className="block text-xs text-slate-500">
                         ฿ {formatMoney(item.unit_price)} ×{' '}

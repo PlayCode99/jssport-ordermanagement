@@ -510,6 +510,125 @@ class OrderWageCalculationTest extends TestCase
         $somchai->delete();
     }
 
+    // ---------------- a step the rate card never listed ----------------
+
+    public function test_work_nobody_priced_can_be_added_and_paid(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $payload = $this->payload($order, [], false);
+        // An alteration nobody had priced. Without a way to add it, the work
+        // is simply never paid for.
+        $payload['items'][] = [
+            'sheet_key' => $payload['items'][0]['sheet_key'],
+            'sheet_label' => 'เสื้อไซต์ผู้ใหญ่ แขนสั้น',
+            'operation_name' => 'แก้ไขตะเข็บ',
+            'unit_price' => 7.5,
+            'quantity' => 4,
+            'is_done' => true,
+            'is_manual' => true,
+            'staff_ids' => [$somchai->id],
+        ];
+        $payload['complete'] = true;
+
+        $this->actingAs($this->owner())
+            ->postJson("/production/wages/{$order->id}", $payload)
+            ->assertSuccessful();
+
+        $added = OrderWageItem::query()->where('operation_name', 'แก้ไขตะเข็บ')->firstOrFail();
+
+        $this->assertTrue($added->is_manual);
+        $this->assertSame(4, $added->quantity);
+        $this->assertSame('30.00', $added->total_wage);
+        $this->assertSame('30.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_typed_step_survives_being_saved_and_reopened(): void
+    {
+        $order = $this->billPastQc();
+
+        $payload = $this->payload($order, [], false);
+        $payload['items'][] = [
+            'sheet_key' => $payload['items'][0]['sheet_key'],
+            'sheet_label' => 'เสื้อไซต์ผู้ใหญ่ แขนสั้น',
+            'operation_name' => 'แก้ไขตะเข็บ',
+            'unit_price' => 7.5,
+            'quantity' => 4,
+            'is_done' => true,
+            'is_manual' => true,
+            'staff_ids' => [],
+        ];
+
+        $this->actingAs($this->owner())
+            ->postJson("/production/wages/{$order->id}", $payload)
+            ->assertSuccessful();
+
+        // Still open, so the list is rebuilt from the costing — which has
+        // never heard of this step. Rebuilding naively would lose it.
+        $names = collect(
+            $this->actingAs($this->owner())
+                ->getJson("/production/wages/{$order->id}")
+                ->json('items'),
+        );
+
+        $typed = $names->firstWhere('operation_name', 'แก้ไขตะเข็บ');
+
+        $this->assertNotNull($typed);
+        $this->assertTrue($typed['is_manual']);
+        $this->assertEquals(7.5, $typed['unit_price']);
+    }
+
+    public function test_a_typed_figure_cannot_reprice_a_step_the_card_does_list(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $payload = $this->payload($order, [
+            'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+        ], true);
+
+        // Dressed up as typed, with a rate of its own, against a step the
+        // costing already prices. The costing has to win.
+        foreach ($payload['items'] as $index => $item) {
+            if ($item['operation_name'] === 'ตัด') {
+                $payload['items'][$index]['is_manual'] = true;
+                $payload['items'][$index]['unit_price'] = 9999;
+                $payload['items'][$index]['quantity'] = 9999;
+            }
+        }
+
+        $this->actingAs($this->owner())
+            ->postJson("/production/wages/{$order->id}", $payload)
+            ->assertSuccessful();
+
+        $cut = OrderWageItem::query()->where('operation_name', 'ตัด')->firstOrFail();
+
+        $this->assertSame('6.00', $cut->unit_price);
+        $this->assertSame(10, $cut->quantity);
+        $this->assertSame('60.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_typed_step_with_no_name_is_ignored(): void
+    {
+        $order = $this->billPastQc();
+
+        $payload = $this->payload($order, [], true);
+        $payload['items'][] = [
+            'sheet_key' => $payload['items'][0]['sheet_key'],
+            'operation_name' => '   ',
+            'unit_price' => 10,
+            'quantity' => 1,
+            'is_done' => true,
+            'is_manual' => true,
+            'staff_ids' => [],
+        ];
+
+        $this->actingAs($this->owner())
+            ->postJson("/production/wages/{$order->id}", $payload)
+            ->assertStatus(422);
+    }
+
     // ---------------- who may do any of this ----------------
 
     public function test_the_floor_cannot_see_or_write_its_own_wages(): void
