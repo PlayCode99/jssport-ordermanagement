@@ -1,0 +1,543 @@
+<?php
+
+namespace Tests\Feature\Payroll;
+
+use App\Domain\OrderManagement\Actions\CreateOrderAction;
+use App\Enums\AccessRole;
+use App\Enums\OrderStatus;
+use App\Enums\RoutingStatus;
+use App\Enums\StationDepartment;
+use App\Enums\UserRole;
+use App\Models\Branch;
+use App\Models\Customer;
+use App\Models\GarmentOperation;
+use App\Models\GarmentType;
+use App\Models\Order;
+use App\Models\OrderWageCalculation;
+use App\Models\OrderWageItem;
+use App\Models\SewingStaff;
+use App\Models\User;
+use Illuminate\Database\QueryException;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+/**
+ * What a bill really paid out, as against what it was costed at.
+ *
+ * The production sheet has always printed a rate per step, but nobody
+ * recorded which steps were carried out or by whom — the sheet left two
+ * blank columns for names. This is the reading that comes back off the
+ * floor, so the rules that matter are the ones about money: no figure is
+ * ever taken from the browser, a step with nobody named pays nothing, a
+ * split always adds back up, and a closed bill does not move without
+ * leaving a trail.
+ */
+class OrderWageCalculationTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private int $sequence = 0;
+
+    private ?User $owner = null;
+
+    /** One owner for the whole test: a fresh one each call is a different person. */
+    private function owner(): User
+    {
+        return $this->owner ??= User::factory()->create([
+            'role' => UserRole::Admin,
+            'access_role' => AccessRole::Owner,
+            'station_department' => StationDepartment::None,
+            'is_active' => true,
+            'branch_id' => null,
+        ]);
+    }
+
+    private function staff(string $name): SewingStaff
+    {
+        return SewingStaff::create(['name' => $name, 'is_active' => true]);
+    }
+
+    /**
+     * A shirt type priced at two steps, so a sheet of ten is worth a round
+     * number and a split is easy to check by eye.
+     */
+    private function pricedShirtType(): GarmentType
+    {
+        GarmentType::query()->update(['is_active' => false]);
+
+        $type = GarmentType::create([
+            'category' => 'SHIRT',
+            'style' => 'short',
+            'code' => 'WAGE-TEE',
+            'name' => 'เสื้อทดสอบค่าแรง',
+            'is_active' => true,
+            'display_order' => 1,
+        ]);
+
+        foreach ([['ตัด', 6.00], ['เย็บ', 4.00]] as $index => [$name, $price]) {
+            GarmentOperation::create([
+                'garment_type_id' => $type->id,
+                'name' => $name,
+                'child_price' => $price,
+                'adult_price' => $price,
+                'is_active' => true,
+                'display_order' => $index + 1,
+            ]);
+        }
+
+        return $type;
+    }
+
+    /** A bill of ten adult shirts that has been through ห้องตรวจสอบ. */
+    private function billPastQc(): Order
+    {
+        $type = $this->pricedShirtType();
+        $customer = Customer::create([
+            'customer_code' => 'CUS-W-'.(++$this->sequence),
+            'customer_name' => 'ลูกค้าทดสอบ',
+        ]);
+        $branch = Branch::create([
+            'branch_code' => 'BR-W-'.(++$this->sequence),
+            'branch_name' => 'สาขาทดสอบ',
+        ]);
+        $creator = User::factory()->create([
+            'role' => UserRole::Sales,
+            'station_department' => StationDepartment::None,
+        ]);
+
+        $order = (new CreateOrderAction)->execute([
+            'customer_id' => $customer->id,
+            'branch_id' => $branch->id,
+            'job_name' => 'งานทดสอบค่าแรง',
+            'job_type' => 'งานสกรีน',
+            'order_date' => '2026-12-01 09:00:00',
+            'due_date' => '2026-12-20 18:00:00',
+            'discount_percent' => 0,
+            'shirt_type_id' => $type->id,
+            'items' => [
+                [
+                    'item_type' => 'separate_shirt',
+                    'size_group' => 'adults',
+                    'size_tier' => 'adults',
+                    'size_label' => 'L',
+                    'shirt_style' => 'short',
+                    'quantity' => 10,
+                    'unit_price' => 200,
+                ],
+            ],
+        ], $creator->id);
+
+        $order->update(['order_status' => OrderStatus::Shipping]);
+        $order->routings()->updateOrCreate(
+            ['station_name' => 'qc'],
+            ['status' => RoutingStatus::Completed, 'completed_at' => now()],
+        );
+
+        return $order->fresh();
+    }
+
+    /**
+     * @param  array<int, array<string, mixed>>  $overrides  keyed by operation name
+     * @return array<int, array<string, mixed>>
+     */
+    private function payload(Order $order, array $overrides, bool $complete): array
+    {
+        $detail = $this->actingAs($this->owner())
+            ->getJson("/production/wages/{$order->id}")
+            ->json();
+
+        $items = array_map(static function (array $item) use ($overrides): array {
+            $change = $overrides[$item['operation_name']] ?? [];
+
+            return [
+                'sheet_key' => $item['sheet_key'],
+                'operation_name' => $item['operation_name'],
+                'is_done' => (bool) ($change['is_done'] ?? false),
+                'staff_ids' => $change['staff_ids'] ?? [],
+            ];
+        }, $detail['items']);
+
+        return ['items' => $items, 'complete' => $complete];
+    }
+
+    // ---------------- the list ----------------
+
+    public function test_a_bill_arrives_here_once_qc_has_passed_it(): void
+    {
+        $order = $this->billPastQc();
+
+        $rows = $this->actingAs($this->owner())
+            ->get('/production/wages')
+            ->assertSuccessful()
+            ->viewData('page')['props']['rows'];
+
+        $this->assertCount(1, $rows);
+        $this->assertSame($order->order_code, $rows[0]['order_code']);
+        $this->assertSame('pending', $rows[0]['status']);
+    }
+
+    public function test_a_bill_still_on_the_floor_does_not(): void
+    {
+        $order = $this->billPastQc();
+        $order->routings()->where('station_name', 'qc')->update(['status' => RoutingStatus::InProgress]);
+
+        $rows = $this->actingAs($this->owner())
+            ->get('/production/wages')
+            ->viewData('page')['props']['rows'];
+
+        $this->assertSame([], $rows);
+    }
+
+    public function test_looking_at_the_list_writes_nothing(): void
+    {
+        $this->billPastQc();
+
+        $this->actingAs($this->owner())->get('/production/wages')->assertSuccessful();
+
+        // A bill nobody ever calculates should leave no row behind.
+        $this->assertSame(0, OrderWageCalculation::query()->count());
+    }
+
+    // ---------------- the steps ----------------
+
+    public function test_the_steps_are_the_ones_the_production_sheet_prints(): void
+    {
+        $order = $this->billPastQc();
+
+        $detail = $this->actingAs($this->owner())
+            ->getJson("/production/wages/{$order->id}")
+            ->assertSuccessful()
+            ->json();
+
+        // Ten shirts at ฿6 to cut and ฿4 to sew: the same arithmetic the
+        // sheet's own รวมค่าแรง used to show.
+        $this->assertSame(['ตัด', 'เย็บ'], array_column($detail['items'], 'operation_name'));
+        $this->assertEquals([60, 40], array_column($detail['items'], 'total_wage'));
+        $this->assertSame([10, 10], array_column($detail['items'], 'quantity'));
+    }
+
+    // ---------------- the money ----------------
+
+    public function test_a_step_nobody_did_pays_nothing(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // Only ตัด was done, so only ตัด is paid.
+        $this->assertSame('60.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_step_done_but_with_nobody_named_pays_nothing(): void
+    {
+        $order = $this->billPastQc();
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, ['ตัด' => ['is_done' => true, 'staff_ids' => []]], true),
+        )->assertSuccessful();
+
+        // There is nobody to pay. Counting it would promise money the report
+        // could never attribute to anyone.
+        $this->assertSame('0.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_two_people_on_one_step_split_it_evenly(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+        $somying = $this->staff('สมหญิง');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id, $somying->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $shares = OrderWageItem::query()
+            ->where('operation_name', 'ตัด')
+            ->firstOrFail()
+            ->assignments()
+            ->pluck('share_amount')
+            ->map(fn ($amount): float => (float) $amount)
+            ->all();
+
+        $this->assertSame([30.0, 30.0], $shares);
+        $this->assertSame('60.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_split_that_does_not_divide_still_adds_back_up(): void
+    {
+        $order = $this->billPastQc();
+        // ฿60 between three is ฿20 each; ฿40 between three is not round.
+        $people = collect(['ก', 'ข', 'ค'])->map(fn (string $n): SewingStaff => $this->staff($n));
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'เย็บ' => ['is_done' => true, 'staff_ids' => $people->pluck('id')->all()],
+            ], true),
+        )->assertSuccessful();
+
+        $shares = OrderWageItem::query()
+            ->where('operation_name', 'เย็บ')
+            ->firstOrFail()
+            ->assignments()
+            ->pluck('share_amount')
+            ->map(fn ($amount): float => (float) $amount)
+            ->all();
+
+        // Rounding each share up would pay out more than the step is worth.
+        $this->assertSame(40.0, round(array_sum($shares), 2));
+        $this->assertSame('40.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_total_posted_from_the_browser_is_ignored(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $payload = $this->payload($order, [
+            'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+        ], true);
+        // Whatever the page sends, the money comes from the bill's costing.
+        $payload['items'][0]['total_wage'] = 999999;
+        $payload['total_wage'] = 999999;
+
+        $this->actingAs($this->owner())->postJson("/production/wages/{$order->id}", $payload)
+            ->assertSuccessful();
+
+        $this->assertSame('60.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_somebody_the_shop_does_not_keep_is_refused(): void
+    {
+        $order = $this->billPastQc();
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, ['ตัด' => ['is_done' => true, 'staff_ids' => [9999]]], true),
+        )->assertStatus(422);
+
+        $this->assertSame(0, OrderWageCalculation::query()->count());
+    }
+
+    // ---------------- closing and correcting ----------------
+
+    public function test_saving_without_closing_keeps_it_waiting(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], false),
+        )->assertSuccessful();
+
+        $calculation = OrderWageCalculation::query()->firstOrFail();
+
+        // Half-read work survives being walked away from.
+        $this->assertSame('pending', $calculation->status);
+        $this->assertNull($calculation->completed_at);
+        $this->assertTrue(OrderWageItem::query()->where('operation_name', 'ตัด')->value('is_done'));
+    }
+
+    public function test_closing_it_records_who_closed_it_and_when(): void
+    {
+        $order = $this->billPastQc();
+        $owner = $this->owner();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($owner)->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $calculation = OrderWageCalculation::query()->firstOrFail();
+
+        $this->assertSame('completed', $calculation->status);
+        $this->assertNotNull($calculation->completed_at);
+        $this->assertSame($owner->id, $calculation->completed_by_user_id);
+    }
+
+    public function test_a_closed_bill_does_not_move_when_the_rate_card_does(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // The shop puts its rates up afterwards.
+        GarmentOperation::query()->update(['child_price' => 99, 'adult_price' => 99]);
+
+        $detail = $this->actingAs($this->owner())
+            ->getJson("/production/wages/{$order->id}")
+            ->json();
+
+        // Two things hold this still and it is worth knowing which: the bill
+        // carries its own rate snapshot from the day it was opened, so the
+        // costing would not have moved either. The test below is the one
+        // that proves the wage record stands on its own.
+        $this->assertEquals(6, $detail['items'][0]['unit_price']);
+        $this->assertEquals(60, $detail['items'][0]['total_wage']);
+    }
+
+    public function test_a_closed_bill_keeps_its_figures_even_if_the_bill_itself_changes(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // Somebody edits the bill afterwards — twenty shirts, not ten. The
+        // order's rate snapshot cannot help here: the quantity really did
+        // change, so the live costing now says ฿120 for this step.
+        $order->items()->update(['quantity' => 20]);
+
+        $detail = $this->actingAs($this->owner())
+            ->getJson("/production/wages/{$order->id}")
+            ->json();
+
+        // What was paid out was paid on ten shirts, and stays that way.
+        $this->assertEquals(10, $detail['items'][0]['quantity']);
+        $this->assertEquals(60, $detail['items'][0]['total_wage']);
+        $this->assertSame('60.00', OrderWageCalculation::query()->value('total_wage'));
+    }
+
+    public function test_a_bill_still_waiting_follows_the_bill_as_it_is_now(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], false),
+        )->assertSuccessful();
+
+        $order->items()->update(['quantity' => 20]);
+
+        $detail = $this->actingAs($this->owner())
+            ->getJson("/production/wages/{$order->id}")
+            ->json();
+
+        // Not closed yet, so it reads the bill as it stands — and what was
+        // already ticked is still ticked.
+        $this->assertEquals(20, $detail['items'][0]['quantity']);
+        $this->assertTrue($detail['items'][0]['is_done']);
+        $this->assertSame([$somchai->id], $detail['items'][0]['staff_ids']);
+    }
+
+    public function test_correcting_a_closed_bill_is_written_down(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+        $somying = $this->staff('สมหญิง');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // It was สมหญิง who cut, not สมชาย.
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somying->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $revision = OrderWageCalculation::query()->firstOrFail()->revisions()->firstOrFail();
+
+        // Money moving between people has to leave a trail.
+        $this->assertStringContainsString('สมชาย', implode(' ', $revision->changes));
+        $this->assertStringContainsString('สมหญิง', implode(' ', $revision->changes));
+    }
+
+    public function test_a_first_reading_is_not_recorded_as_a_correction(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $this->assertSame(0, OrderWageCalculation::query()->firstOrFail()->revisions()->count());
+    }
+
+    public function test_a_sewing_hand_with_wages_against_them_cannot_be_deleted(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // Removing them would take the record of what they were paid with it.
+        $this->expectException(QueryException::class);
+        $somchai->delete();
+    }
+
+    // ---------------- who may do any of this ----------------
+
+    public function test_the_floor_cannot_see_or_write_its_own_wages(): void
+    {
+        $order = $this->billPastQc();
+        $sewingHand = User::factory()->create([
+            'role' => UserRole::Worker,
+            'access_role' => AccessRole::SewingStaff,
+            'station_department' => StationDepartment::Sewing,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($sewingHand)->get('/production/wages')->assertForbidden();
+        $this->actingAs($sewingHand)->getJson("/production/wages/{$order->id}")->assertForbidden();
+        $this->actingAs($sewingHand)->postJson("/production/wages/{$order->id}", [
+            'items' => [],
+            'complete' => true,
+        ])->assertForbidden();
+
+        $this->assertSame(0, OrderWageCalculation::query()->count());
+    }
+
+    public function test_a_guest_cannot_reach_it(): void
+    {
+        $order = $this->billPastQc();
+
+        $this->get('/production/wages')->assertRedirect('/login');
+        $this->post("/production/wages/{$order->id}", ['items' => [], 'complete' => true])
+            ->assertRedirect('/login');
+    }
+}

@@ -206,8 +206,12 @@ describe('production board timeline sync', () => {
         ).toBeGreaterThan(0);
         expect(screen.getAllByText('รายการ').length).toBeGreaterThan(0);
         expect(screen.getAllByText('ผู้ใหญ่').length).toBeGreaterThan(0);
-        expect(screen.getAllByText('รวมค่าแรง').length).toBe(4);
-        expect(screen.getAllByText(/วิธีคิดคำนวณเงิน/).length).toBe(4);
+        // The sheet goes out before the work is done, so it carries no
+        // total: that is read off คำนวนค่าแรง afterwards, from the steps
+        // actually ticked. The rate per step stays, which is what the floor
+        // checks its own work against.
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
+        expect(screen.queryByText(/วิธีคิดคำนวณเงิน/)).not.toBeInTheDocument();
         expect(screen.getAllByText('20.00').length).toBeGreaterThan(0);
         expect(screen.getAllByText('15.00').length).toBeGreaterThan(0);
         expect(
@@ -356,8 +360,15 @@ describe('production board timeline sync', () => {
         expect(
             screen.getAllByText('กางเกงผู้ใหญ่ ขาสั้น').length,
         ).toBeGreaterThan(0);
-        expect(screen.getByText('20 x 20.00 = 400.00')).toBeInTheDocument();
-        expect(screen.getByText('60 x 45.00 = 2,700.00')).toBeInTheDocument();
+        // 20.00 was this sheet's per-garment total, and it only ever
+        // appeared on the formula line. With that gone it is nowhere — which
+        // is the point: the sheet no longer states what the bill is worth,
+        // only what each step pays.
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
+        expect(screen.queryByText(/วิธีคิดคำนวณเงิน/)).not.toBeInTheDocument();
+        // The per-garment total and the sheet's worth lived on the formula
+        // line only. Both are gone from the paper by design.
+        expect(screen.queryByText(/วิธีคิดคำนวณเงิน/)).not.toBeInTheDocument();
     });
 
     it('does not render pants sections when order has no real pants data', () => {
@@ -903,13 +914,11 @@ describe('production board timeline sync', () => {
         expect(screen.queryByText('กางเกงเด็ก ขาสั้น')).not.toBeInTheDocument();
         expect(screen.getAllByText('ผู้ใหญ่').length).toBeGreaterThan(0);
         expect(screen.queryByText('เด็ก')).not.toBeInTheDocument();
-        expect(
-            screen.getByText('วิธีคิดคำนวณเงิน (ผู้ใหญ่)'),
-        ).toBeInTheDocument();
-        expect(
-            screen.queryByText('วิธีคิดคำนวณเงิน (เด็ก)'),
-        ).not.toBeInTheDocument();
-        expect(screen.getByText('4 x 20.00 = 80.00')).toBeInTheDocument();
+        // Which rate the sheet is billed at is said by the column heading
+        // above the prices, now that the formula line is gone.
+        expect(screen.queryByText(/วิธีคิดคำนวณเงิน/)).not.toBeInTheDocument();
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
+        expect(screen.getAllByText('20.00').length).toBeGreaterThan(0);
         expect(screen.getByText('จำนวน 0 โหล')).toBeInTheDocument();
     });
 
@@ -985,11 +994,9 @@ describe('production board timeline sync', () => {
 
         expect(screen.getAllByText('เด็ก').length).toBeGreaterThan(0);
         expect(screen.queryByText('ผู้ใหญ่')).not.toBeInTheDocument();
-        expect(screen.getByText('วิธีคิดคำนวณเงิน (เด็ก)')).toBeInTheDocument();
-        expect(
-            screen.queryByText('วิธีคิดคำนวณเงิน (ผู้ใหญ่)'),
-        ).not.toBeInTheDocument();
-        expect(screen.getByText('11 x 10.00 = 110.00')).toBeInTheDocument();
+        expect(screen.queryByText(/วิธีคิดคำนวณเงิน/)).not.toBeInTheDocument();
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
+        expect(screen.getAllByText('10.00').length).toBeGreaterThan(0);
         expect(screen.getByText('จำนวน 0 โหล')).toBeInTheDocument();
     });
 
@@ -1080,7 +1087,8 @@ describe('production board timeline sync', () => {
         ).not.toBeInTheDocument();
         expect(screen.getAllByText('เด็ก').length).toBeGreaterThan(0);
         expect(screen.queryByText('ผู้ใหญ่')).not.toBeInTheDocument();
-        expect(screen.getByText('6 x 5.00 = 30.00')).toBeInTheDocument();
+        expect(screen.getAllByText('5.00').length).toBeGreaterThan(0);
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
         expect(screen.getByText('จำนวน 0 โหล')).toBeInTheDocument();
     });
 
@@ -1169,7 +1177,8 @@ describe('production board timeline sync', () => {
         ).not.toBeInTheDocument();
         expect(screen.getAllByText('ผู้ใหญ่').length).toBeGreaterThan(0);
         expect(screen.queryByText('เด็ก')).not.toBeInTheDocument();
-        expect(screen.getByText('7 x 15.00 = 105.00')).toBeInTheDocument();
+        expect(screen.getAllByText('15.00').length).toBeGreaterThan(0);
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
         expect(screen.getByText('จำนวน 0 โหล')).toBeInTheDocument();
     });
 
@@ -1265,8 +1274,9 @@ describe('production board timeline sync', () => {
         expect(
             screen.queryByText('เสื้อไซต์ผู้ใหญ่ แขนสั้น'),
         ).not.toBeInTheDocument();
-        expect(screen.getByText('4 x 5.00 = 20.00')).toBeInTheDocument();
-        expect(screen.getByText('3 x 15.00 = 45.00')).toBeInTheDocument();
+        expect(screen.getAllByText('5.00').length).toBeGreaterThan(0);
+        expect(screen.queryByText('รวมค่าแรง')).not.toBeInTheDocument();
+        expect(screen.getAllByText('15.00').length).toBeGreaterThan(0);
     });
 
     it('does not render empty groups when quantities are zero', () => {

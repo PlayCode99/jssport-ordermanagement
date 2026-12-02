@@ -4943,22 +4943,9 @@ export function ProductionBoardPage({
                                             }
                                             .p-process-table
                                                 tbody
-                                                tr:not(.p-process-sum):not(.p-process-formula):nth-child(even)
+                                                tr:nth-child(even)
                                                 td {
                                                 background: #f8fafc;
-                                            }
-                                            .p-process-table .p-process-sum td {
-                                                background: #fde68a;
-                                                color: #78350f;
-                                                font-size: 15px;
-                                                font-weight: 800;
-                                                padding: 2.2mm 2mm;
-                                            }
-                                            .p-process-table .p-process-formula td {
-                                                background: #f1f5f9;
-                                                color: #334155;
-                                                font-size: 12px;
-                                                font-weight: 600;
                                             }
                                             .p-process-table th:first-child,
                                             .p-process-table td:first-child {
@@ -4999,14 +4986,6 @@ export function ProductionBoardPage({
                                             }
                                             .p-process-table-dense tbody td {
                                                 height: auto;
-                                            }
-                                            .p-process-table-dense .p-process-sum td {
-                                                font-size: 13px;
-                                                padding: 1.2mm 2mm;
-                                            }
-                                            .p-process-table-dense .p-process-formula td {
-                                                font-size: 11px;
-                                                padding: 0.8mm 2mm;
                                             }
 
                                             /* --- signing off ---------------------------------------------- */
@@ -5601,10 +5580,10 @@ export function ProductionBoardPage({
                                                               const resolvedArtwork =
                                                                   group.artworkUrl;
                                                               // Every operation the order was
-                                                              // priced at is printed: the total
-                                                              // below adds them all up, so a row
-                                                              // left off the sheet would be money
-                                                              // a worker cannot account for.
+                                                              // priced at is printed. A step left
+                                                              // off the paper is a step nobody can
+                                                              // tick in คำนวนค่าแรง afterwards, so
+                                                              // it is work that never gets paid.
                                                               const visibleProcessRows =
                                                                   group.components;
                                                               const blankProcessRows =
@@ -5632,15 +5611,6 @@ export function ProductionBoardPage({
                                                                                 12,
                                                                         )
                                                                       : 0;
-                                                              const pricingFormulaLabel =
-                                                                  group.pricingGroup ===
-                                                                  'kids'
-                                                                      ? 'เด็ก'
-                                                                      : 'ผู้ใหญ่';
-                                                              const pricingFormulaText =
-                                                                  isUnpricedGroup
-                                                                      ? `${group.quantity.toLocaleString('th-TH')} x — = —`
-                                                                      : `${group.quantity.toLocaleString('th-TH')} x ${formatMoney(group.unitTotal)} = ${formatMoney(group.subtotal)}`;
                                                               const isKidsDocument =
                                                                   group.pricingGroup ===
                                                                   'kids';
@@ -6179,44 +6149,28 @@ export function ProductionBoardPage({
                                                                                                       </tr>
                                                                                                   ),
                                                                                               )}
-                                                                                              <tr className="p-process-sum">
-                                                                                                  <td className="text-right font-semibold">
-                                                                                                      รวมค่าแรง
-                                                                                                  </td>
-                                                                                                  <td
-                                                                                                      colSpan={
-                                                                                                          3
-                                                                                                      }
-                                                                                                      className="text-right font-semibold"
-                                                                                                  >
-                                                                                                      {isUnpricedGroup
-                                                                                                          ? 'ยังไม่ได้ตั้งค่าแรง'
-                                                                                                          : formatMoney(
-                                                                                                                group.subtotal,
-                                                                                                            )}
-                                                                                                  </td>
-                                                                                              </tr>
-                                                                                              <tr className="p-process-formula">
-                                                                                                  <td className="text-right font-semibold">
-                                                                                                      วิธีคิดคำนวณเงิน
-                                                                                                      (
-                                                                                                      {
-                                                                                                          pricingFormulaLabel
-                                                                                                      }
-
-                                                                                                      )
-                                                                                                  </td>
-                                                                                                  <td
-                                                                                                      colSpan={
-                                                                                                          3
-                                                                                                      }
-                                                                                                      className="text-right font-semibold"
-                                                                                                  >
-                                                                                                      {
-                                                                                                          pricingFormulaText
-                                                                                                      }
-                                                                                                  </td>
-                                                                                              </tr>
+                                                                                              {/*
+                                                                                                  No รวมค่าแรง and no
+                                                                                                  วิธีคิดคำนวณเงิน row.
+                                                                                                  The sheet goes to the
+                                                                                                  floor before the work
+                                                                                                  is done, so a total
+                                                                                                  printed on it is what
+                                                                                                  the bill was costed
+                                                                                                  at, not what it paid
+                                                                                                  — and people read the
+                                                                                                  figure on the paper
+                                                                                                  in their hand as the
+                                                                                                  one they are owed.
+                                                                                                  The adding up happens
+                                                                                                  in คำนวนค่าแรง after
+                                                                                                  ห้องตรวจสอบ, off the
+                                                                                                  steps actually
+                                                                                                  ticked. The rate per
+                                                                                                  step stays: the floor
+                                                                                                  checks its own work
+                                                                                                  against it.
+                                                                                              */}
                                                                                           </tbody>
                                                                                       </table>
                                                                                   </div>

@@ -226,23 +226,20 @@ describe('the costing rows on a production sheet', () => {
         expect(costingTable().className).toContain('p-process-table-dense');
         expect(sheet().className).not.toContain('p-print-page-flow');
 
-        // Every row carries its own price, and the total is still the sum of them.
+        // Every row still carries its own price: the floor checks its work
+        // against the rate per step. What is gone is the total — the sheet
+        // goes out before the work is done, so the only figure it could
+        // print is what the bill was costed at, not what it paid. That sum
+        // is read off คำนวนค่าแรง afterwards, from the steps ticked.
         const prices = rows.map((row) =>
             (row.querySelectorAll('td')[1]?.textContent ?? '').trim(),
         );
         expect(prices[17]).toBe('19.00');
+        expect(costingTable().querySelector('.p-process-sum')).toBeNull();
+        expect(costingTable().querySelector('.p-process-formula')).toBeNull();
         expect(
-            within(
-                costingTable().querySelector('.p-process-sum') as HTMLElement,
-            ).getByText(money(unitTotal * 10)),
-        ).toBeInTheDocument();
-        expect(
-            within(
-                costingTable().querySelector(
-                    '.p-process-formula',
-                ) as HTMLElement,
-            ).getByText(`10 x ${money(unitTotal)} = ${money(unitTotal * 10)}`),
-        ).toBeInTheDocument();
+            within(costingTable()).queryByText(money(unitTotal * 10)),
+        ).not.toBeInTheDocument();
     });
 
     it('lets the sheet grow past twenty operations rather than cut the list', () => {
@@ -298,16 +295,10 @@ describe('a garment type with no rate card', () => {
                 /ยังไม่ได้ตั้งค่าแรงสำหรับ เสื้อคอกลม — ตั้งได้ที่ จัดการข้อมูล › เซ็ทราคาเด็กและผู้ใหญ่/,
             ),
         ).toBeInTheDocument();
-        expect(
-            within(
-                table.querySelector('.p-process-sum') as HTMLElement,
-            ).getByText('ยังไม่ได้ตั้งค่าแรง'),
-        ).toBeInTheDocument();
-        expect(
-            within(
-                table.querySelector('.p-process-formula') as HTMLElement,
-            ).getByText('10 x — = —'),
-        ).toBeInTheDocument();
+        // The notice at the top is what says the rate card is missing; there
+        // is no total row left to repeat it on.
+        expect(table.querySelector('.p-process-sum')).toBeNull();
+        expect(table.querySelector('.p-process-formula')).toBeNull();
         expect(within(table).queryByText('0.00')).not.toBeInTheDocument();
         // Still twelve lines to write the real operations on by hand.
         expect(operationRows()).toHaveLength(12);

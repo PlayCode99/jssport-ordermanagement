@@ -237,9 +237,12 @@ describe('sports day print form', () => {
 
         expect(pages).toHaveLength(2);
         expect(junior).toBeDefined();
-        // The child's rate, and named as the child's.
-        expect(junior).toContain('วิธีคิดคำนวณเงิน (เด็ก)');
-        expect(junior).toContain('6 x 10.00 = 60.00');
+        // Billed at the child's rate — said now by the heading over the
+        // price column, since the sheet no longer prints a total of its own.
+        expect(junior).toContain('เด็ก');
+        expect(junior).toContain('10.00');
+        expect(junior).not.toContain('วิธีคิดคำนวณเงิน');
+        expect(junior).not.toContain('รวมค่าแรง');
     });
 
     it('gives shirts and pants of one house separate pages', () => {

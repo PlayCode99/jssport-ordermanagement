@@ -7,6 +7,7 @@ use App\Http\Controllers\OrderController;
 use App\Http\Controllers\OrderDeliveryNoteController;
 use App\Http\Controllers\OrderDueDateController;
 use App\Http\Controllers\OwnerDashboardController;
+use App\Http\Controllers\Payroll\OrderWageController;
 use App\Http\Controllers\Production\CuttingTaskController;
 use App\Http\Controllers\Production\ProductionKanbanController;
 use App\Http\Controllers\Production\ProductionRoutingController;
@@ -99,6 +100,12 @@ Route::middleware(['auth'])->group(function () {
     // Who cuts and sews, and what the floor calls their job. Kept apart from
     // the *_teams tables above: a team is who a job went to, this is who to
     // pay, and most of these people never sign in to anything.
+    // What a bill really paid out in piecework, read off the sheet that
+    // comes back from ห้องตรวจสอบ. A track of its own: nothing here holds
+    // up จัดส่ง, because a customer should not wait on payroll.
+    Route::get('production/wages', [OrderWageController::class, 'index'])->name('production.wages.index');
+    Route::get('production/wages/{order}', [OrderWageController::class, 'show'])->name('production.wages.show');
+    Route::post('production/wages/{order}', [OrderWageController::class, 'store'])->name('production.wages.store');
     Route::get('settings/data/sewing-positions', [SewingPositionController::class, 'index'])->name('settings.data.sewing-positions.index');
     Route::post('settings/data/sewing-positions', [SewingPositionController::class, 'store'])->name('settings.data.sewing-positions.store');
     Route::put('settings/data/sewing-positions/{sewingPosition}', [SewingPositionController::class, 'update'])->name('settings.data.sewing-positions.update');

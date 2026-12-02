@@ -205,6 +205,22 @@ export function AppSidebar() {
         });
     }
 
+    // Payroll, so it is gated like the rate cards rather than like a room:
+    // this screen decides what people are paid. The server checks the same
+    // thing, because a hidden menu is not a lock.
+    if (
+        resolvedRole === USER_ACCESS_ROLES.OWNER ||
+        resolvedRole === USER_ACCESS_ROLES.ADMIN_SYSTEM
+    ) {
+        mainNavItems.push({
+            // A track of its own beside the rooms: a bill arrives when
+            // ห้องตรวจสอบ passes it, and nothing here holds up จัดส่ง.
+            title: 'คำนวนค่าแรง',
+            href: '/production/wages',
+            icon: Coins,
+        });
+    }
+
     if (canAccessMenu(resolvedRole, USER_MENUS.DELIVERY)) {
         mainNavItems.push({
             title: 'จัดส่ง',
