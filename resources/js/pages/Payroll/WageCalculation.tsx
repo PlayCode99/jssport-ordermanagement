@@ -1,4 +1,4 @@
-import { Head, router } from '@inertiajs/react';
+import { Head } from '@inertiajs/react';
 import {
     AlertTriangle,
     Check,
@@ -170,19 +170,22 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
     };
 
     /**
-     * The wage document is the production sheet itself, printed again: once
-     * the reading is closed, that sheet comes out with its ผู้ทำ columns
-     * filled in. There is no second layout to keep in step with it, so this
-     * sends the counter to where that sheet already is.
+     * The wage document is the production sheet itself: printed again once
+     * the reading is closed, it comes out with its ผู้ทำ columns filled in.
+     * There is no second layout to keep in step with it.
+     *
+     * So this pops a window out at that sheet, which prints itself and is
+     * done — the counter never leaves this screen.
      */
-    const openProductionSheet = () => {
+    const printWageSheet = () => {
         if (detail === null) {
             return;
         }
 
-        router.visit('/production/qc', {
-            data: { search: detail.order.order_code },
-        });
+        window.open(
+            `/production/qc?search=${encodeURIComponent(detail.order.order_code)}&print_wages=${detail.order.id}`,
+            '_blank',
+        );
     };
 
     const closeDetail = () => {
@@ -577,11 +580,11 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     size="sm"
-                                    onClick={openProductionSheet}
+                                    onClick={printWageSheet}
                                     className="gap-1"
                                 >
                                     <Printer className="size-4" />
-                                    ไปพิมพ์ใบจ่ายค่าแรง
+                                    พิมพ์ใบจ่ายค่าแรง
                                 </Button>
                                 <Button
                                     size="sm"

@@ -985,7 +985,23 @@ export function ProductionBoardPage({
     const resolvedDepartmentFilter: ProductionDepartmentFilter =
         isScreenFlexPage ? 'screen_flex' : initialDepartmentFilter;
     const [ordersState, setOrdersState] = useState<Order[]>(orders);
-    const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+    /**
+     * The bill คำนวนค่าแรง asked this window to print, if any.
+     *
+     * A plain read of the address, not a ref: it cannot change for the life
+     * of this window, and reading a ref during render is not allowed.
+     */
+    const wagePrintOrderId =
+        typeof window === 'undefined'
+            ? 0
+            : Number(
+                  new URLSearchParams(window.location.search).get(
+                      'print_wages',
+                  ) ?? '',
+              );
+    const [detailOrder, setDetailOrder] = useState<Order | null>(
+        () => orders.find((order) => order.id === wagePrintOrderId) ?? null,
+    );
     /**
      * The printable sheets are a stack of full A4 pages — six of them on an
      * ordinary bill, around 5,000px of scrolling. They exist to be printed, not
@@ -1659,6 +1675,30 @@ export function ProductionBoardPage({
     };
 
     const handlePrintDocument = () => printSheets('all', 'ใบรับงาน');
+
+    /**
+     * Opened from คำนวนค่าแรง to print one bill's wage document.
+     *
+     * The wage document is this sheet, so there is nowhere else it can be
+     * produced from. The counter stays on the wage screen and this window
+     * pops out, prints and is done with. The bill is already open — it was
+     * the dialog's starting value — so all that is left is to wait for the
+     * sheets to be painted and send them to the printer.
+     */
+    useEffect(() => {
+        if (wagePrintOrderId <= 0 || detailOrder === null) {
+            return;
+        }
+
+        const timer = window.setTimeout(
+            () => printSheets('all', 'ใบจ่ายค่าแรง'),
+            600,
+        );
+
+        return () => window.clearTimeout(timer);
+        // Once per window: this one exists only to print and be closed.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     /**
      * The floor's name list is the counter's name list. Built by the same
