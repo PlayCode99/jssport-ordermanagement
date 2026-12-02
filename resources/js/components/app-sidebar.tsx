@@ -219,6 +219,14 @@ export function AppSidebar() {
             href: '/production/wages',
             icon: Coins,
         });
+        // Side by side, not nested: an item with children renders as an
+        // expander and never navigates, which is exactly how พนักงานตัดเย็บ
+        // ended up with no way in.
+        mainNavItems.push({
+            title: 'รายงานค่าแรง',
+            href: '/reports/staff-wages',
+            icon: ChartColumn,
+        });
     }
 
     if (canAccessMenu(resolvedRole, USER_MENUS.DELIVERY)) {

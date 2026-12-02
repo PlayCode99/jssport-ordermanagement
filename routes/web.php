@@ -8,6 +8,7 @@ use App\Http\Controllers\OrderDeliveryNoteController;
 use App\Http\Controllers\OrderDueDateController;
 use App\Http\Controllers\OwnerDashboardController;
 use App\Http\Controllers\Payroll\OrderWageController;
+use App\Http\Controllers\Payroll\StaffWageReportController;
 use App\Http\Controllers\Production\CuttingTaskController;
 use App\Http\Controllers\Production\ProductionKanbanController;
 use App\Http\Controllers\Production\ProductionRoutingController;
@@ -104,6 +105,8 @@ Route::middleware(['auth'])->group(function () {
     // comes back from ห้องตรวจสอบ. A track of its own: nothing here holds
     // up จัดส่ง, because a customer should not wait on payroll.
     Route::get('production/wages', [OrderWageController::class, 'index'])->name('production.wages.index');
+    // What each sewing hand earned, out of the readings that are closed.
+    Route::get('reports/staff-wages', [StaffWageReportController::class, 'index'])->name('reports.staff-wages');
     Route::get('production/wages/{order}', [OrderWageController::class, 'show'])->name('production.wages.show');
     Route::post('production/wages/{order}', [OrderWageController::class, 'store'])->name('production.wages.store');
     Route::get('settings/data/sewing-positions', [SewingPositionController::class, 'index'])->name('settings.data.sewing-positions.index');

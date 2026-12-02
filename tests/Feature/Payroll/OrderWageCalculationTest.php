@@ -651,11 +651,146 @@ class OrderWageCalculationTest extends TestCase
         $this->assertSame(0, OrderWageCalculation::query()->count());
     }
 
+    // ---------------- the report ----------------
+
+    public function test_the_report_adds_up_what_each_hand_earned(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+        $somying = $this->staff('สมหญิง');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id, $somying->id]],
+                'เย็บ' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $now = now();
+        $props = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}")
+            ->assertSuccessful()
+            ->viewData('page')['props'];
+
+        $rows = collect($props['rows']);
+
+        // ฿60 halved plus ฿40 whole for สมชาย; ฿30 for สมหญิง.
+        $this->assertEquals(70.0, $rows->firstWhere('name', 'สมชาย')['total_wage']);
+        $this->assertEquals(30.0, $rows->firstWhere('name', 'สมหญิง')['total_wage']);
+        // The report's own total has to agree with the bill's.
+        $this->assertEquals(100.0, $props['grand_total']);
+    }
+
+    public function test_the_report_says_which_bill_the_money_came_from(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $now = now();
+        $rows = collect($this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}")
+            ->viewData('page')['props']['rows']);
+
+        $orders = $rows->firstWhere('name', 'สมชาย')['orders'];
+
+        // A figure nobody can trace to a bill is a figure nobody can check.
+        $this->assertSame($order->order_code, $orders[0]['order_code']);
+        $this->assertSame('งานทดสอบค่าแรง', $orders[0]['job_name']);
+        $this->assertSame('ตัด', $orders[0]['items'][0]['operation_name']);
+    }
+
+    public function test_the_report_ignores_a_bill_that_is_not_closed(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        // Saved, not closed: the figures can still move, and a payroll number
+        // that moves after somebody reads it is worse than none.
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], false),
+        )->assertSuccessful();
+
+        $now = now();
+        $props = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}")
+            ->viewData('page')['props'];
+
+        $this->assertSame([], $props['rows']);
+        $this->assertEquals(0.0, $props['grand_total']);
+    }
+
+    public function test_the_report_counts_the_month_the_reading_was_closed_in(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        // Asked for a month it was not closed in.
+        $other = now()->subMonths(2);
+        $props = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$other->year}&month={$other->month}")
+            ->viewData('page')['props'];
+
+        $this->assertSame([], $props['rows']);
+    }
+
+    public function test_the_report_can_be_narrowed_to_one_person(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+        $somying = $this->staff('สมหญิง');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+                'เย็บ' => ['is_done' => true, 'staff_ids' => [$somying->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $now = now();
+        $rows = collect($this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}&staff_id={$somchai->id}")
+            ->viewData('page')['props']['rows']);
+
+        $this->assertSame(['สมชาย'], $rows->pluck('name')->all());
+    }
+
+    public function test_the_floor_cannot_read_the_wage_report(): void
+    {
+        $sewingHand = User::factory()->create([
+            'role' => UserRole::Worker,
+            'access_role' => AccessRole::SewingStaff,
+            'station_department' => StationDepartment::Sewing,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($sewingHand)->get('/reports/staff-wages')->assertForbidden();
+    }
+
     public function test_a_guest_cannot_reach_it(): void
     {
         $order = $this->billPastQc();
 
         $this->get('/production/wages')->assertRedirect('/login');
+        $this->get('/reports/staff-wages')->assertRedirect('/login');
         $this->post("/production/wages/{$order->id}", ['items' => [], 'complete' => true])
             ->assertRedirect('/login');
     }
