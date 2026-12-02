@@ -1,4 +1,4 @@
-import { Head } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
 import {
     AlertTriangle,
     Check,
@@ -31,7 +31,6 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 
-import { buildWagePrintHtml } from './wagePrint';
 import {
     formatMoney,
     groupBySheet,
@@ -171,24 +170,19 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
     };
 
     /**
-     * The wage document, on the same paper the floor already holds. Only
-     * offered once the reading is closed: before that the figures can still
-     * move, and a printed page that goes stale is worse than no page.
+     * The wage document is the production sheet itself, printed again: once
+     * the reading is closed, that sheet comes out with its ผู้ทำ columns
+     * filled in. There is no second layout to keep in step with it, so this
+     * sends the counter to where that sheet already is.
      */
-    const printWageSheet = () => {
+    const openProductionSheet = () => {
         if (detail === null) {
             return;
         }
 
-        const printWindow = window.open('', '_blank', 'width=1200,height=900');
-
-        if (!printWindow) {
-            return;
-        }
-
-        printWindow.document.write(buildWagePrintHtml(detail, '#1e3a8a'));
-        printWindow.document.close();
-        printWindow.focus();
+        router.visit('/production/qc', {
+            data: { search: detail.order.order_code },
+        });
     };
 
     const closeDetail = () => {
@@ -583,11 +577,11 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                     size="sm"
-                                    onClick={printWageSheet}
+                                    onClick={openProductionSheet}
                                     className="gap-1"
                                 >
                                     <Printer className="size-4" />
-                                    พิมพ์ใบจ่ายค่าแรง
+                                    ไปพิมพ์ใบจ่ายค่าแรง
                                 </Button>
                                 <Button
                                     size="sm"

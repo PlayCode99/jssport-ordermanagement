@@ -3,6 +3,7 @@
 namespace Tests\Feature\Payroll;
 
 use App\Domain\OrderManagement\Actions\CreateOrderAction;
+use App\Domain\Payroll\Actions\MapOrderWageWorkersAction;
 use App\Enums\AccessRole;
 use App\Enums\OrderStatus;
 use App\Enums\RoutingStatus;
@@ -649,6 +650,75 @@ class OrderWageCalculationTest extends TestCase
         ])->assertForbidden();
 
         $this->assertSame(0, OrderWageCalculation::query()->count());
+    }
+
+    // ---------------- the sheet's own ผู้ทำ columns ----------------
+
+    public function test_the_sheet_gets_the_names_once_the_wages_are_closed(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+        $somying = $this->staff('สมหญิง');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id, $somying->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $map = app(MapOrderWageWorkersAction::class)
+            ->execute(Order::query()->whereKey($order->id)->get());
+
+        // Keyed exactly as the sheet names its steps, so the two blank ผู้ทำ
+        // columns can be filled where they stand.
+        $step = $map[$order->id]['shirt_adults_short|ตัด'];
+
+        $this->assertSame(['สมชาย', 'สมหญิง'], array_column($step['workers'], 'name'));
+        $this->assertSame([30.0, 30.0], array_column($step['workers'], 'share'));
+    }
+
+    public function test_the_sheet_stays_blank_while_the_reading_is_open(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        // Saved, not closed. A sheet handed over with a name on it reads as
+        // settled, and these names can still change.
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], false),
+        )->assertSuccessful();
+
+        $map = app(MapOrderWageWorkersAction::class)
+            ->execute(Order::query()->whereKey($order->id)->get());
+
+        $this->assertSame([], $map);
+    }
+
+    public function test_a_step_nobody_did_puts_no_name_on_the_sheet(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $map = app(MapOrderWageWorkersAction::class)
+            ->execute(Order::query()->whereKey($order->id)->get());
+
+        // เย็บ was never ticked, so its columns stay empty on the paper.
+        // Two rules hold that and it is worth knowing which: saving an
+        // unticked step also clears its people, so the "nobody named" rule
+        // alone would keep it off. The is_done check is a second belt.
+        $this->assertArrayHasKey('shirt_adults_short|ตัด', $map[$order->id]);
+        $this->assertArrayNotHasKey('shirt_adults_short|เย็บ', $map[$order->id]);
     }
 
     // ---------------- the report ----------------

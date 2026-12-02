@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\Production;
 
+use App\Domain\Payroll\Actions\MapOrderWageWorkersAction;
 use App\Enums\OrderStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
@@ -458,6 +459,11 @@ class ProductionKanbanController extends Controller
             ])
             ->all();
 
+        // Who did each step, for the sheets of bills whose wages are closed.
+        // Printed again, the same sheet comes out with its ผู้ทำ columns
+        // filled — which is the wage document.
+        $orderWageMap = app(MapOrderWageWorkersAction::class)->execute($orders);
+
         return Inertia::render($pageComponent, [
             'orders' => $orders->values(),
             'pagination' => [
@@ -475,6 +481,7 @@ class ProductionKanbanController extends Controller
             'specSectionsMap' => $specSectionsMap,
             'useBackendSpecMapOnly' => (bool) config('production.specs.use_backend_map_only', false),
             'productionPricingMap' => $productionPricingMap,
+            'orderWageMap' => $orderWageMap,
             'cuttingTeams' => $cuttingTeams,
             'sewingTeams' => $sewingTeams,
             'embroideryTeams' => $embroideryTeams,

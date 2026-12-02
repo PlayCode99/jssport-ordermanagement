@@ -552,6 +552,75 @@ type SpecRowList = Array<{
 }>;
 
 /**
+ * The steps on one sheet that somebody typed in on the wage reading.
+ *
+ * They are not on the rate card, so the sheet has no row for them and would
+ * otherwise print without work that was paid for.
+ */
+export function typedWageRows(
+    workers: Record<
+        string,
+        {
+            workers: { name: string; share: number }[];
+            total: number;
+            is_manual?: boolean;
+            operation_name?: string;
+            unit_price?: number;
+        }
+    >,
+    sheetKey: string,
+): { operation_name: string; unit_price: number }[] {
+    return Object.entries(workers)
+        .filter(
+            ([key, entry]) =>
+                entry.is_manual === true && key.startsWith(`${sheetKey}|`),
+        )
+        .map(([key, entry]) => ({
+            operation_name: entry.operation_name ?? key.split('|')[1] ?? '',
+            unit_price: entry.unit_price ?? 0,
+        }));
+}
+
+/**
+ * What goes in one of the sheet's two ผู้ทำ columns.
+ *
+ * Nothing at all until the bill's wages are closed, because until then the
+ * column is there for somebody to write a name into by hand. After that the
+ * same sheet prints the name that came back and what that person is owed —
+ * which is what makes the reprint the wage document.
+ */
+export function wageWorkerCell(
+    workers: Record<
+        string,
+        { workers: { name: string; share: number }[]; total: number }
+    >,
+    sheetKey: string,
+    stepName: string,
+    column: 0 | 1,
+): string {
+    const entry = workers[`${sheetKey}|${stepName}`];
+
+    if (entry === undefined) {
+        return '\u00a0';
+    }
+
+    const money = (value: number): string =>
+        value.toLocaleString('th-TH', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+        });
+
+    const listed =
+        column === 0 ? entry.workers.slice(0, 1) : entry.workers.slice(1);
+
+    return listed.length === 0
+        ? '\u00a0'
+        : listed
+              .map((worker) => `${worker.name} ${money(worker.share)}`)
+              .join(', ');
+}
+
+/**
  * The spec printed on one sheet.
  *
  * A sheet is one garment, cut at one size tier in one length, and it is sewn
@@ -871,6 +940,24 @@ export function ProductionBoardPage({
 }: ProductionBoardPageProps) {
     const page = usePage<{
         productionPricingMap?: Record<string, ProductionPricingSummary | null>;
+        /**
+         * Who did each step, for bills whose wages are closed, keyed
+         * "{sheet_key}|{step}". The sheet's two ผู้ทำ columns have always
+         * been blank for the floor to write into; once the names exist,
+         * printing the same sheet again fills them in — and that printout
+         * is the wage document.
+         */
+        orderWageMap?: Record<
+            string,
+            Record<
+                string,
+                {
+                    workers: { name: string; share: number }[];
+                    total: number;
+                    is_manual: boolean;
+                }
+            >
+        >;
         useBackendSpecMapOnly?: boolean;
     }>();
     const useBackendSpecMapOnly = Boolean(
@@ -2925,6 +3012,13 @@ export function ProductionBoardPage({
                                     page.props.productionPricingMap ?? {};
                                 const productionPricing =
                                     pricingMap[String(detailOrder.id)] ?? null;
+                                // Empty until the wages are read off, which
+                                // is exactly when the sheet should still have
+                                // blank columns to write names into.
+                                const wageWorkers =
+                                    (page.props.orderWageMap ?? {})[
+                                        String(detailOrder.id)
+                                    ] ?? {};
                                 const hasMeaningfulValue = (
                                     value: string | number | null | undefined,
                                 ): boolean => {
@@ -5990,11 +6084,74 @@ export function ProductionBoardPage({
                                                                                                                         component.adult_price,
                                                                                                                     )}
                                                                                                           </td>
+                                                                                                          {/*
+                                                                                                              Blank while the work is still to be done: that is what the
+                                                                                                              floor writes into. Once the wages are read off, the same
+                                                                                                              sheet prints the name that came back and what each person
+                                                                                                              is owed. Only two columns exist and a step can have more
+                                                                                                              hands, so the second carries the rest rather than letting
+                                                                                                              anyone drop off the paper unpaid.
+                                                                                                          */}
                                                                                                           <td>
-                                                                                                              &nbsp;
+                                                                                                              {wageWorkerCell(
+                                                                                                                  wageWorkers,
+                                                                                                                  group.key,
+                                                                                                                  component.name,
+                                                                                                                  0,
+                                                                                                              )}
                                                                                                           </td>
                                                                                                           <td>
-                                                                                                              &nbsp;
+                                                                                                              {wageWorkerCell(
+                                                                                                                  wageWorkers,
+                                                                                                                  group.key,
+                                                                                                                  component.name,
+                                                                                                                  1,
+                                                                                                              )}
+                                                                                                          </td>
+                                                                                                      </tr>
+                                                                                                  ),
+                                                                                              )}
+                                                                                              {/*
+                                                                                                  Work somebody added on the wage sheet because the rate
+                                                                                                  card never named it. It has no row of its own here, so
+                                                                                                  one is added — otherwise the paper a person is paid
+                                                                                                  against would be missing the step they were paid for.
+                                                                                              */}
+                                                                                              {typedWageRows(
+                                                                                                  wageWorkers,
+                                                                                                  group.key,
+                                                                                              ).map(
+                                                                                                  (
+                                                                                                      step,
+                                                                                                  ) => (
+                                                                                                      <tr
+                                                                                                          key={`${group.key}-typed-${step.operation_name}`}
+                                                                                                      >
+                                                                                                          <td>
+                                                                                                              {
+                                                                                                                  step.operation_name
+                                                                                                              }
+                                                                                                          </td>
+                                                                                                          <td className="text-right">
+                                                                                                              {formatMoney(
+                                                                                                                  step.unit_price,
+                                                                                                              )}
+                                                                                                          </td>
+                                                                                                          <td>
+                                                                                                              {wageWorkerCell(
+                                                                                                                  wageWorkers,
+                                                                                                                  group.key,
+                                                                                                                  step.operation_name,
+                                                                                                                  0,
+                                                                                                              )}
+                                                                                                          </td>
+                                                                                                          <td>
+                                                                                                              {wageWorkerCell(
+                                                                                                                  wageWorkers,
+                                                                                                                  group.key,
+                                                                                                                  step.operation_name,
+                                                                                                                  1,
+                                                                                                              )}
                                                                                                           </td>
                                                                                                       </tr>
                                                                                                   ),
