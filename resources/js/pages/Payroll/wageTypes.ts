@@ -13,7 +13,8 @@ export type WageListRow = {
     job_name: string;
     customer_name: string;
     branch_name: string;
-    due_date: string | null;
+    /** The day ห้องตรวจสอบ passed the bill — the date the wage round is cut on. */
+    qc_completed_at: string | null;
     status: WageStatus;
     total_wage: number;
     completed_at: string | null;

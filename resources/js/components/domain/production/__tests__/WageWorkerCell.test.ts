@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { typedWageRows, wageWorkerCell } from '../ProductionBoardPage';
+import { unlistedWageRows, wageWorkerCell } from '../ProductionBoardPage';
 
 /**
  * The two ผู้ทำ columns on a production sheet.
@@ -72,7 +72,7 @@ describe('the ผู้ทำ columns on a production sheet', () => {
     });
 });
 
-describe('work typed in on the wage reading', () => {
+describe('paid work the sheet does not already list', () => {
     const map = {
         'shirt_adults_short|ตัด': {
             workers: [{ name: 'สมชาย', share: 60 }],
@@ -95,31 +95,50 @@ describe('work typed in on the wage reading', () => {
         },
     };
 
-    it('gets a row of its own, because the rate card has none for it', () => {
+    it('gets a row of its own, because the sheet prints none for it', () => {
         // Without this the paper somebody is paid against would be missing
         // the very step they were paid for.
-        expect(typedWageRows(map, 'shirt_adults_short')).toEqual([
+        expect(unlistedWageRows(map, 'shirt_adults_short', ['ตัด'])).toEqual([
             { operation_name: 'แก้ไขตะเข็บ', unit_price: 7.5 },
         ]);
     });
 
     it('stays on the sheet it was added to', () => {
-        expect(typedWageRows(map, 'pants_adults_long')).toEqual([
+        expect(unlistedWageRows(map, 'pants_adults_long', [])).toEqual([
             { operation_name: 'ติดยางยืด', unit_price: 3 },
         ]);
     });
 
-    it('adds no row for a step the rate card already prices', () => {
-        // ตัด is on the card, so it already has a row; adding another would
-        // pay it twice on the paper.
+    it('adds no row for a step the sheet already prints', () => {
+        // ตัด has a row of its own already; adding another would pay it
+        // twice on the paper.
         expect(
-            typedWageRows(map, 'shirt_adults_short').map(
+            unlistedWageRows(map, 'shirt_adults_short', ['ตัด']).map(
                 (step) => step.operation_name,
             ),
         ).not.toContain('ตัด');
     });
 
+    it('takes a paid step the sheet left out, however it was entered', () => {
+        // The rate card named this step once and no longer does, so the
+        // sheet prints no row for it — but it was paid, and the money at the
+        // foot of the sheet counts it. Without a row the paper adds up to
+        // more than the lines above it.
+        const dropped = {
+            'shirt_adults_short|ตัด': {
+                workers: [{ name: 'สมชาย', share: 60 }],
+                total: 60,
+                is_manual: false,
+                unit_price: 12,
+            },
+        };
+
+        expect(unlistedWageRows(dropped, 'shirt_adults_short', [])).toEqual([
+            { operation_name: 'ตัด', unit_price: 12 },
+        ]);
+    });
+
     it('adds nothing at all before any wages are read off', () => {
-        expect(typedWageRows({}, 'shirt_adults_short')).toEqual([]);
+        expect(unlistedWageRows({}, 'shirt_adults_short', ['ตัด'])).toEqual([]);
     });
 });

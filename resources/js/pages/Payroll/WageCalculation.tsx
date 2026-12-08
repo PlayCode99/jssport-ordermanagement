@@ -32,6 +32,13 @@ import {
 } from '@/components/ui/select';
 
 import {
+    WAGE_PRINT_GIVE_UP_MS,
+    WAGE_PRINT_SENT_MESSAGE,
+    openWagePrintFrame,
+    wagePrintUrl,
+} from '@/lib/wagePrintFrame';
+
+import {
     formatMoney,
     groupBySheet,
     unassignedCount,
@@ -106,6 +113,7 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
     const [error, setError] = useState<string | null>(null);
     const [showHistory, setShowHistory] = useState(false);
     const [reopened, setReopened] = useState(false);
+    const [isPrinting, setIsPrinting] = useState(false);
     /** The sheet a typed step is being added to, and what is being typed. */
     const [addingTo, setAddingTo] = useState<{
         key: string;
@@ -174,19 +182,48 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
      * the reading is closed, it comes out with its ผู้ทำ columns filled in.
      * There is no second layout to keep in step with it.
      *
-     * So this pops a window out at that sheet, which prints itself and is
-     * done — the counter never leaves this screen.
+     * So the sheet is fetched out of sight and prints itself. Nothing opens,
+     * nothing is navigated to: the counter stays on this screen and the only
+     * thing that appears is the printer's own box.
      */
     const printWageSheet = () => {
-        if (detail === null) {
+        if (detail === null || isPrinting) {
             return;
         }
 
-        window.open(
-            `/production/qc?search=${encodeURIComponent(detail.order.order_code)}&print_wages=${detail.order.id}`,
-            '_blank',
+        setIsPrinting(true);
+        openWagePrintFrame(
+            document,
+            wagePrintUrl(detail.order.order_code, detail.order.id),
         );
+
+        // Nothing guarantees an answer — a bill the production room cannot
+        // show never reports back — so the button frees itself either way.
+        window.setTimeout(() => setIsPrinting(false), WAGE_PRINT_GIVE_UP_MS);
     };
+
+    /**
+     * The sheet takes a moment to fetch, build and hold for its pictures.
+     * The button says so until the paper is away, rather than sitting there
+     * looking broken and collecting a second click that would print twice.
+     */
+    useEffect(() => {
+        const onSheetsSent = (event: MessageEvent) => {
+            if (
+                event.origin !== window.location.origin ||
+                (event.data as { type?: string } | null)?.type !==
+                    WAGE_PRINT_SENT_MESSAGE
+            ) {
+                return;
+            }
+
+            setIsPrinting(false);
+        };
+
+        window.addEventListener('message', onSheetsSent);
+
+        return () => window.removeEventListener('message', onSheetsSent);
+    }, []);
 
     const closeDetail = () => {
         setDetail(null);
@@ -377,42 +414,20 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
             <Head title="คำนวนค่าแรง" />
 
             <div className="flex h-full flex-1 flex-col gap-4 p-4 md:gap-6 md:p-6">
-                <section className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 to-white p-5 shadow-sm md:p-6">
-                    <div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-                        <div>
-                            <p className="text-xs font-semibold tracking-[0.12em] text-slate-500 uppercase">
-                                Wage Calculation
-                            </p>
-                            <h1 className="mt-2 text-2xl font-semibold text-slate-900">
-                                คำนวนค่าแรง
-                            </h1>
-                            <p className="mt-2 text-sm text-slate-600">
-                                บิลที่ผ่านห้องตรวจสอบแล้ว
-                                เช็คจากใบงานจริงว่ารายการไหนทำ และใครเป็นคนทำ
-                            </p>
-                        </div>
-
-                        {pendingCount > 0 ? (
-                            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
-                                <p className="text-xs font-semibold tracking-wide text-amber-700 uppercase">
-                                    รอคำนวนบิล
-                                </p>
-                                <p className="text-2xl font-semibold text-amber-900">
-                                    {pendingCount} บิล
-                                </p>
-                            </div>
-                        ) : null}
-                    </div>
-                </section>
-
                 <section className="flex-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-4 md:flex-row md:items-center md:justify-between md:px-5">
                         <div>
                             <h2 className="text-base font-semibold text-slate-900">
                                 รายการบิล
                             </h2>
-                            <p className="text-sm text-slate-500">
+                            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
                                 ทั้งหมด {filteredRows.length} บิล
+                                {pendingCount > 0 ? (
+                                    <span className="flex items-center gap-1.5 font-semibold text-amber-700">
+                                        <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+                                        ยังมี {pendingCount} บิลที่รอลงค่าแรง
+                                    </span>
+                                ) : null}
                             </p>
                         </div>
 
@@ -464,7 +479,7 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                         ชื่องาน / ลูกค้า
                                     </th>
                                     <th className="w-[120px] px-4 py-3 text-left font-semibold text-slate-700">
-                                        ส่งงาน
+                                        วันที่ตรวจสอบ
                                     </th>
                                     <th className="w-[140px] px-4 py-3 text-right font-semibold text-slate-700">
                                         ค่าแรงรวม
@@ -507,7 +522,9 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                                 </div>
                                             </td>
                                             <td className="px-4 py-3 text-slate-600">
-                                                {formatDate(row.due_date)}
+                                                {formatDate(
+                                                    row.qc_completed_at,
+                                                )}
                                             </td>
                                             <td className="px-4 py-3 text-right font-semibold text-slate-900">
                                                 {row.status === 'completed'
@@ -581,10 +598,13 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                 <Button
                                     size="sm"
                                     onClick={printWageSheet}
+                                    disabled={isPrinting}
                                     className="gap-1"
                                 >
                                     <Printer className="size-4" />
-                                    พิมพ์ใบจ่ายค่าแรง
+                                    {isPrinting
+                                        ? 'กำลังเตรียมเอกสาร...'
+                                        : 'พิมพ์ใบจ่ายค่าแรง'}
                                 </Button>
                                 <Button
                                     size="sm"
@@ -622,6 +642,24 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                             const allDone = sheet.items.every(
                                 (item) => item.is_done,
                             );
+                            const doneCount = sheet.items.filter(
+                                (item) => item.is_done,
+                            ).length;
+
+                            /**
+                             * A closed bill is read, not worked through. The
+                             * steps nobody did are not part of what happened,
+                             * and on a long sheet they outnumber the rest
+                             * three to one — so they fold away and the bill
+                             * shows the work it actually paid for.
+                             */
+                            const visibleItems = isLocked
+                                ? sheet.items.filter(
+                                      (item) => item.staff_ids.length > 0,
+                                  )
+                                : sheet.items;
+                            const foldedAway =
+                                sheet.items.length - visibleItems.length;
 
                             return (
                                 <div
@@ -632,8 +670,14 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                     // instead, so the card still looks right.
                                     className="rounded-xl border border-slate-200"
                                 >
-                                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-4 py-3">
-                                        <div>
+                                    {/*
+                                     * Stays in view while the sheet scrolls:
+                                     * on a bill of forty-odd rows you lose
+                                     * track of which garment you are ticking
+                                     * against the paper in your hand.
+                                     */}
+                                    <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-4 py-3">
+                                        <div className="min-w-0">
                                             <p className="text-base font-semibold text-slate-900">
                                                 {sheet.label}
                                             </p>
@@ -641,55 +685,59 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                                 {sheet.items[0]?.quantity.toLocaleString(
                                                     'th-TH',
                                                 )}{' '}
-                                                ตัว · {sheet.items.length}{' '}
-                                                รายการ
+                                                ตัว ·{' '}
+                                                {isLocked
+                                                    ? `ทำ ${doneCount} รายการ`
+                                                    : `ติ๊กแล้ว ${doneCount} จาก ${sheet.items.length} รายการ`}
                                             </p>
                                         </div>
+
                                         {!isLocked ? (
-                                            <Button
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={() =>
-                                                    toggleSheet(
-                                                        sheet.key,
-                                                        !allDone,
-                                                    )
-                                                }
-                                            >
-                                                {allDone
-                                                    ? 'ไม่เลือกทั้งใบ'
-                                                    : 'เลือกทั้งใบ'}
-                                            </Button>
-                                        ) : null}
-                                        {!isLocked ? (
-                                            <Button
-                                                size="sm"
-                                                variant="outline"
-                                                className="gap-1"
-                                                onClick={() => {
-                                                    setAddingTo({
-                                                        key: sheet.key,
-                                                        label: sheet.label,
-                                                    });
-                                                    setNewStep({
-                                                        name: '',
-                                                        price: '',
-                                                        quantity: String(
-                                                            sheet.items[0]
-                                                                ?.quantity ?? 1,
-                                                        ),
-                                                    });
-                                                    setAddError(null);
-                                                }}
-                                            >
-                                                <Plus className="size-4" />
-                                                เพิ่มรายการ
-                                            </Button>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={() =>
+                                                        toggleSheet(
+                                                            sheet.key,
+                                                            !allDone,
+                                                        )
+                                                    }
+                                                >
+                                                    {allDone
+                                                        ? 'ไม่เลือกทั้งใบ'
+                                                        : 'เลือกทั้งใบ'}
+                                                </Button>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="gap-1"
+                                                    onClick={() => {
+                                                        setAddingTo({
+                                                            key: sheet.key,
+                                                            label: sheet.label,
+                                                        });
+                                                        setNewStep({
+                                                            name: '',
+                                                            price: '',
+                                                            quantity: String(
+                                                                sheet.items[0]
+                                                                    ?.quantity ??
+                                                                    1,
+                                                            ),
+                                                        });
+                                                        setAddError(null);
+                                                    }}
+                                                >
+                                                    <Plus className="size-4" />
+                                                    เพิ่มรายการ
+                                                </Button>
+                                            </div>
                                         ) : null}
                                     </div>
 
                                     <div className="divide-y divide-slate-100">
-                                        {sheet.items.map((item) => (
+                                        {visibleItems.map((item) => (
                                             <WageItemRow
                                                 key={`${item.sheet_key}-${item.operation_name}`}
                                                 item={item}
@@ -709,6 +757,23 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                                                 }
                                             />
                                         ))}
+
+                                        {visibleItems.length === 0 ? (
+                                            <p className="px-4 py-6 text-center text-sm text-slate-500">
+                                                ใบนี้ไม่มีรายการที่ลงคนทำไว้
+                                            </p>
+                                        ) : null}
+
+                                        {foldedAway > 0 ? (
+                                            // Said plainly rather than hidden:
+                                            // the reader can tell the list is
+                                            // short because the work was, not
+                                            // because something went missing.
+                                            <p className="px-4 py-2.5 text-xs text-slate-400">
+                                                อีก {foldedAway} รายการในใบนี้
+                                                ไม่มีคนทำ จึงไม่คิดเงิน
+                                            </p>
+                                        ) : null}
                                     </div>
                                 </div>
                             );
@@ -762,18 +827,17 @@ export default function WageCalculationPage({ rows: initialRows }: PageProps) {
                     <div className="sticky bottom-0 -mx-6 -mb-6 border-t border-slate-200 bg-white px-6 py-4">
                         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                             <div>
-                                <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                                <p className="text-sm text-slate-500">
                                     ค่าแรงรวมที่จะจ่าย
                                 </p>
-                                <p className="text-2xl font-semibold text-slate-900">
+                                <p className="text-3xl font-semibold tracking-tight text-slate-900 tabular-nums">
                                     ฿ {formatMoney(total)}
                                 </p>
                                 {unassigned > 0 ? (
-                                    <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-amber-700">
-                                        <AlertTriangle className="size-3.5" />
-                                        มี {unassigned}{' '}
-                                        รายการที่ติ๊กว่าทำแล้วแต่ยังไม่ได้ใส่คนทำ
-                                        — รายการนี้จะยังไม่คิดเงิน
+                                    <p className="mt-1.5 flex items-center gap-1.5 text-sm font-semibold text-amber-700">
+                                        <AlertTriangle className="size-4 shrink-0" />
+                                        {unassigned} รายการที่ติ๊กไว้
+                                        ยังไม่ได้ใส่ชื่อคนทำ — จะยังไม่คิดเงิน
                                     </p>
                                 ) : null}
                             </div>
@@ -1008,9 +1072,23 @@ function WageItemRow({
     const share =
         item.staff_ids.length > 0 ? item.total_wage / item.staff_ids.length : 0;
 
+    /**
+     * Ticked as done, but nobody is named — so the step pays nothing and the
+     * money is quietly wrong. This is the one state worth a colour. The rows
+     * nobody has touched are not a problem and stay quiet, or every second
+     * row on a long sheet would be shouting.
+     */
+    const isOwedAName = item.is_done && item.staff_ids.length === 0;
+
     return (
         <div
-            className={`flex flex-col gap-3 px-4 py-3 md:flex-row md:items-center ${item.is_done ? 'bg-white' : 'bg-slate-50/40'}`}
+            className={`flex flex-col gap-2 px-4 py-3 md:flex-row md:items-center md:gap-4 ${
+                isOwedAName
+                    ? 'bg-amber-50/70'
+                    : item.is_done
+                      ? 'bg-white'
+                      : 'bg-slate-50/40'
+            }`}
         >
             <label className="flex min-w-0 flex-1 items-start gap-3 md:items-center">
                 <Checkbox
@@ -1036,13 +1114,24 @@ function WageItemRow({
                     </span>
                     <span className="block text-xs text-slate-500">
                         ฿ {formatMoney(item.unit_price)} ×{' '}
-                        {item.quantity.toLocaleString('th-TH')} ตัว = ฿{' '}
-                        {formatMoney(item.total_wage)}
+                        {item.quantity.toLocaleString('th-TH')} ตัว
                     </span>
                 </span>
             </label>
 
-            <div className="flex flex-wrap items-center gap-2 md:w-[420px] md:justify-end">
+            {/*
+             * The step's own money, in a column of its own. It used to be
+             * tacked onto the end of the rate in small grey text, which left
+             * the two numbers that matter — what the step is worth and what
+             * each person gets — at opposite ends of the row.
+             */}
+            <span
+                className={`shrink-0 text-sm font-semibold tabular-nums md:w-24 md:text-right ${item.is_done ? 'text-slate-900' : 'text-slate-400'}`}
+            >
+                ฿ {formatMoney(item.total_wage)}
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2 md:w-[380px] md:justify-end">
                 {chosen.map((person) => (
                     <span
                         key={person.id}
@@ -1138,8 +1227,11 @@ function WageItemRow({
                     </div>
                 ) : null}
 
-                {locked && chosen.length === 0 ? (
-                    <span className="text-xs text-slate-400">ไม่มีคนทำ</span>
+                {isOwedAName ? (
+                    <span className="flex items-center gap-1 text-xs font-semibold text-amber-700">
+                        <AlertTriangle className="size-3.5" />
+                        ยังไม่ได้ใส่ชื่อคนทำ
+                    </span>
                 ) : null}
             </div>
         </div>

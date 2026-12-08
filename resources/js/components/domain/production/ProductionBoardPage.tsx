@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { resolveBranchHeaderColor } from '@/lib/branchHeaderColor';
 import { houseColorTheme, normalizeHouseColor } from '@/lib/houseColors';
+import { WAGE_PRINT_SENT_MESSAGE } from '@/lib/wagePrintFrame';
 import { productionStyleLabel, stylesFor } from '@/pages/Orders/garmentTables';
 import {
     rosterGroupLine,
@@ -552,12 +553,15 @@ type SpecRowList = Array<{
 }>;
 
 /**
- * The steps on one sheet that somebody typed in on the wage reading.
+ * The steps this sheet paid for that its rows do not already name.
  *
- * They are not on the rate card, so the sheet has no row for them and would
- * otherwise print without work that was paid for.
+ * Mostly work somebody typed in on the wage reading, which the rate card
+ * never priced. The test is what the sheet prints, not how the step was
+ * entered, so that whatever the money below adds up has a line above it:
+ * the paper a person is paid against can never be missing the very step
+ * they were paid for.
  */
-export function typedWageRows(
+export function unlistedWageRows(
     workers: Record<
         string,
         {
@@ -569,16 +573,15 @@ export function typedWageRows(
         }
     >,
     sheetKey: string,
+    listed: readonly string[],
 ): { operation_name: string; unit_price: number }[] {
     return Object.entries(workers)
-        .filter(
-            ([key, entry]) =>
-                entry.is_manual === true && key.startsWith(`${sheetKey}|`),
-        )
+        .filter(([key]) => key.startsWith(`${sheetKey}|`))
         .map(([key, entry]) => ({
             operation_name: entry.operation_name ?? key.split('|')[1] ?? '',
             unit_price: entry.unit_price ?? 0,
-        }));
+        }))
+        .filter((step) => !listed.includes(step.operation_name));
 }
 
 /**
@@ -618,6 +621,34 @@ export function wageWorkerCell(
         : listed
               .map((worker) => `${worker.name} ${money(worker.share)}`)
               .join(', ');
+}
+
+/**
+ * What was paid, and over how many steps — for one sheet, or for the whole
+ * bill when no sheet is named.
+ *
+ * The map holds only the steps that were ticked AND have a name against
+ * them, because those are the only ones that pay: a step nobody was named on
+ * earns no shares. So this counts exactly what is printed in the ผู้ทำ
+ * columns, and adds up to the figure คำนวนค่าแรง shows for the bill — shares
+ * are split in satang with the remainder on the last hand, so no cent is
+ * lost between the two documents.
+ */
+export function wageTotals(
+    workers: Record<
+        string,
+        { workers: { name: string; share: number }[]; total: number }
+    >,
+    sheetKey?: string,
+): { count: number; total: number } {
+    const steps = Object.entries(workers).filter(
+        ([key]) => sheetKey === undefined || key.startsWith(`${sheetKey}|`),
+    );
+
+    return {
+        count: steps.length,
+        total: steps.reduce((sum, [, entry]) => sum + entry.total, 0),
+    };
 }
 
 /**
@@ -913,6 +944,13 @@ const PROCESS_TABLE_COLUMN_WIDTHS = {
  * which fits PROCESS_TABLE_DENSE_ROW_LIMIT rows, and past that the sheet
  * grows instead of hiding the tail of the list.
  */
+/**
+ * How long the popped-out wage window waits for its sheets before it gives
+ * up. Long enough for a heavy bill on a slow machine, short enough that a
+ * window which will never have sheets stops asking.
+ */
+const WAGE_PRINT_WAIT_MS = 10_000;
+
 const PROCESS_TABLE_STANDARD_ROW_COUNT = 12;
 const PROCESS_TABLE_DENSE_ROW_LIMIT = 20;
 
@@ -1608,28 +1646,31 @@ export function ProductionBoardPage({
         return clone.innerHTML;
     };
 
-    const printSheets = (scope: 'all' | 'roster', title: string) => {
+    /**
+     * The whole paper document, as its own HTML page: the sheets lifted off
+     * this dialog, wrapped in the print stylesheet that sizes them to the
+     * paper. Built here rather than at each printing spot so the counter's
+     * copy and the wage copy can never be set differently.
+     */
+    const buildPrintDocument = (
+        scope: 'all' | 'roster',
+        title: string,
+    ): string | null => {
         if (!detailOrder) {
-            return;
+            return null;
         }
 
         const printableMarkup = buildPrintableMarkup(scope);
 
         if (printableMarkup === null) {
-            return;
+            return null;
         }
 
         const branchHeaderColor = resolveBranchHeaderColor(
             detailOrder.branch?.header_color,
         );
 
-        const printWindow = window.open('', '_blank', 'width=1200,height=900');
-
-        if (!printWindow) {
-            return;
-        }
-
-        printWindow.document.write(`
+        return `
             <html>
                 <head>
                     <title>${title} ${detailOrder.order_code}</title>
@@ -1637,9 +1678,15 @@ export function ProductionBoardPage({
                 </head>
                 <body>${printableMarkup}</body>
             </html>
-        `);
-        printWindow.document.close();
+        `;
+    };
 
+    /**
+     * Holds the paper back until every picture on it has arrived. A sheet sent
+     * early prints with empty frames where the artwork should be, and the
+     * floor cannot tell that from artwork nobody uploaded.
+     */
+    const sendToPrinter = (printWindow: Window, onPrinted?: () => void) => {
         const printImages = Array.from(printWindow.document.images);
         printImages.forEach((image) => {
             image.loading = 'eager';
@@ -1671,7 +1718,89 @@ export function ProductionBoardPage({
         void Promise.all(printImages.map(waitForImage)).finally(() => {
             printWindow.focus();
             printWindow.print();
+            onPrinted?.();
         });
+    };
+
+    const printSheets = (scope: 'all' | 'roster', title: string) => {
+        const printDocument = buildPrintDocument(scope, title);
+
+        if (printDocument === null) {
+            return;
+        }
+
+        const printWindow = window.open('', '_blank', 'width=1200,height=900');
+
+        if (!printWindow) {
+            return;
+        }
+
+        printWindow.document.write(printDocument);
+        printWindow.document.close();
+
+        sendToPrinter(printWindow);
+    };
+
+    /**
+     * Printing with no click to spend.
+     *
+     * `printSheets` opens a window, which a browser only allows while it is
+     * still handling a click. This page is loaded by คำนวนค่าแรง into a frame
+     * nobody sees, purely to get at the sheet, so there is no click here to
+     * spend and a window would be refused. A frame needs none: it is part of
+     * this page, and asking it to print prints only what is inside it.
+     *
+     * The frame is left in the page. Pulling it out while the browser is
+     * still spooling cancels the job, and this page exists only to print.
+     */
+    const printSheetsInFrame = (scope: 'all' | 'roster', title: string) => {
+        const printDocument = buildPrintDocument(scope, title);
+
+        if (printDocument === null) {
+            return;
+        }
+
+        const frame = document.createElement('iframe');
+        frame.title = title;
+        frame.setAttribute('aria-hidden', 'true');
+        frame.style.cssText =
+            'position:fixed;left:-10000px;top:0;width:1200px;height:900px;border:0;';
+        document.body.appendChild(frame);
+
+        const frameWindow = frame.contentWindow;
+
+        if (frameWindow === null) {
+            frame.remove();
+
+            return;
+        }
+
+        frameWindow.document.open();
+        frameWindow.document.write(printDocument);
+        frameWindow.document.close();
+
+        // The frame loads its own copy of the fonts. Printing before they
+        // land sets the Thai text in a fallback face, which measures
+        // differently and pushes the last row off the sheet.
+        void frameWindow.document.fonts.ready.then(() => {
+            sendToPrinter(frameWindow, announceSheetsSent);
+        });
+    };
+
+    /**
+     * Tells the screen that embedded this page that the paper is on its way.
+     * Until it hears this, คำนวนค่าแรง has nothing to show for the click but
+     * a button that looks dead — and a second click would print twice.
+     */
+    const announceSheetsSent = () => {
+        if (window.parent === window) {
+            return;
+        }
+
+        window.parent.postMessage(
+            { type: WAGE_PRINT_SENT_MESSAGE },
+            window.location.origin,
+        );
     };
 
     const handlePrintDocument = () => printSheets('all', 'ใบรับงาน');
@@ -1681,21 +1810,39 @@ export function ProductionBoardPage({
      *
      * The wage document is this sheet, so there is nowhere else it can be
      * produced from. The counter stays on the wage screen and this window
-     * pops out, prints and is done with. The bill is already open — it was
-     * the dialog's starting value — so all that is left is to wait for the
-     * sheets to be painted and send them to the printer.
+     * pops out, prints and is done with.
+     *
+     * The bill is open from the first render, but the dialog that holds the
+     * sheets mounts after this runs, so there is nothing to print yet. Watch
+     * for the sheets instead of guessing at a wait: a guess that is too short
+     * prints nothing, and says nothing either. If they never arrive, this
+     * stops after a few seconds rather than spinning for the rest of the day.
      */
     useEffect(() => {
         if (wagePrintOrderId <= 0 || detailOrder === null) {
             return;
         }
 
-        const timer = window.setTimeout(
-            () => printSheets('all', 'ใบจ่ายค่าแรง'),
-            600,
-        );
+        let pending = 0;
+        const giveUpAt = Date.now() + WAGE_PRINT_WAIT_MS;
 
-        return () => window.clearTimeout(timer);
+        const printOnceSheetsAreUp = () => {
+            if (printRef.current !== null) {
+                printSheetsInFrame('all', 'ใบจ่ายค่าแรง');
+
+                return;
+            }
+
+            if (Date.now() >= giveUpAt) {
+                return;
+            }
+
+            pending = window.requestAnimationFrame(printOnceSheetsAreUp);
+        };
+
+        pending = window.requestAnimationFrame(printOnceSheetsAreUp);
+
+        return () => window.cancelAnimationFrame(pending);
         // Once per window: this one exists only to print and be closed.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -3059,6 +3206,23 @@ export function ProductionBoardPage({
                                     (page.props.orderWageMap ?? {})[
                                         String(detailOrder.id)
                                     ] ?? {};
+                                // What the whole bill paid out, over how
+                                // many steps.
+                                const billWage = wageTotals(wageWorkers);
+                                /**
+                                 * Whether this is the finished copy of the
+                                 * sheet.
+                                 *
+                                 * The map is filled only once ห้องตรวจสอบ has
+                                 * passed the bill and คำนวนค่าแรง has closed
+                                 * the reading, so it answers the question
+                                 * exactly: names on the paper means the work
+                                 * is done and the money is settled. Before
+                                 * that the same sheet prints blank, and
+                                 * neither the wording nor the totals below
+                                 * appear on it.
+                                 */
+                                const isSettledWageSheet = billWage.count > 0;
                                 const hasMeaningfulValue = (
                                     value: string | number | null | undefined,
                                 ): boolean => {
@@ -4982,6 +5146,61 @@ export function ProductionBoardPage({
                                                 padding: 2mm;
                                                 overflow-wrap: anywhere;
                                             }
+                                            /* The settled bill's money, closing the column it adds
+                                               up. Set like the bottom line of an invoice — a rule
+                                               heavy enough to stop the eye, the label quiet, the
+                                               figure the largest thing on the table — because this
+                                               is the number the money is counted against. The note
+                                               under each label says what was counted, so the blank
+                                               rows above cannot be read as missing from it.
+                                               table-row-group, not the default footer group: a
+                                               footer group repeats on every page a long table
+                                               spills onto, and a total printed twice is read as two
+                                               totals. */
+                                            .p-process-table .p-process-total {
+                                                display: table-row-group;
+                                                break-inside: avoid;
+                                            }
+                                            .p-process-table .p-process-total td {
+                                                border: 0.3mm solid #94a3b8;
+                                                border-top: 0.7mm solid #0f172a;
+                                                background: #f1f5f9;
+                                                padding: 1.6mm 2mm;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                line-height: 1.2;
+                                                white-space: nowrap;
+                                                vertical-align: middle;
+                                            }
+                                            /* The note rides on the same line as the label. A
+                                               second line here is three more millimetres, and the
+                                               busiest sheets have barely that much left under
+                                               their table before the signatures. */
+                                            .p-process-total-note {
+                                                margin-left: 1.5mm;
+                                                color: #475569;
+                                                font-size: 10.5px;
+                                                font-weight: 400;
+                                                letter-spacing: 0.01em;
+                                            }
+                                            .p-process-table .p-process-total-amount {
+                                                text-align: right;
+                                                font-size: 15px;
+                                                font-variant-numeric: tabular-nums;
+                                            }
+                                            /* The one sheet's own figure stands beside the bill's,
+                                               a step quieter, each said in a word so neither can
+                                               be read as the other. */
+                                            .p-process-table .p-process-subtotal {
+                                                background: #f8fafc;
+                                                font-size: 12.5px;
+                                            }
+                                            .p-process-total-tag {
+                                                margin-right: 1.5mm;
+                                                color: #475569;
+                                                font-size: 10.5px;
+                                                font-weight: 600;
+                                            }
                                             /* Past twelve operations the rows give up their writing
                                                room to stay on the one sheet: still 11.5px, never a
                                                row dropped, twenty to a column before the page grows. */
@@ -4997,6 +5216,24 @@ export function ProductionBoardPage({
                                             }
                                             .p-process-table-dense tbody td {
                                                 height: auto;
+                                            }
+                                            /* The crowded sheet gives the totals row the same
+                                               trim, so winning back a row is not spent on it.
+                                               10px is the floor the whole sheet keeps: the people
+                                               reading it are in their late thirties and up. */
+                                            .p-process-table-dense .p-process-total td {
+                                                padding: 1mm 2mm;
+                                                font-size: 11.5px;
+                                            }
+                                            .p-process-table-dense .p-process-subtotal {
+                                                font-size: 11px;
+                                            }
+                                            .p-process-table-dense .p-process-total-note,
+                                            .p-process-table-dense .p-process-total-tag {
+                                                font-size: 10px;
+                                            }
+                                            .p-process-table-dense .p-process-total-amount {
+                                                font-size: 13px;
                                             }
 
                                             /* --- signing off ---------------------------------------------- */
@@ -5487,6 +5724,18 @@ export function ProductionBoardPage({
                                                 {productionGroups.length > 0
                                                     ? productionGroups.map(
                                                           (group) => {
+                                                              // What this one
+                                                              // sheet paid, so
+                                                              // its own foot
+                                                              // never shows
+                                                              // another
+                                                              // sheet's money
+                                                              // as its own.
+                                                              const sheetWage =
+                                                                  wageTotals(
+                                                                      wageWorkers,
+                                                                      group.key,
+                                                                  );
                                                               const batchTypeName =
                                                                   (
                                                                       productionPricing?.groups ??
@@ -5590,18 +5839,73 @@ export function ProductionBoardPage({
                                                                   );
                                                               const resolvedArtwork =
                                                                   group.artworkUrl;
-                                                              // Every operation the order was
-                                                              // priced at is printed. A step left
-                                                              // off the paper is a step nobody can
-                                                              // tick in คำนวนค่าแรง afterwards, so
-                                                              // it is work that never gets paid.
+                                                              /**
+                                                               * Which operations this sheet prints.
+                                                               *
+                                                               * The blank sheet prints every step
+                                                               * the order was priced at: a step
+                                                               * left off the paper is a step
+                                                               * nobody can tick in คำนวนค่าแรง
+                                                               * afterwards, so it is work that
+                                                               * never gets paid.
+                                                               *
+                                                               * The finished copy prints only what
+                                                               * was paid. There the blank rows are
+                                                               * no longer room to write in — they
+                                                               * are steps that earned nothing, and
+                                                               * a line with a rate against it and
+                                                               * no money beside it reads as money
+                                                               * somebody is still owed.
+                                                               */
                                                               const visibleProcessRows =
-                                                                  group.components;
+                                                                  isSettledWageSheet
+                                                                      ? group.components.filter(
+                                                                            (
+                                                                                component,
+                                                                            ) =>
+                                                                                wageWorkers[
+                                                                                    `${group.key}|${component.name}`
+                                                                                ] !==
+                                                                                undefined,
+                                                                        )
+                                                                      : group.components;
+                                                              const typedRows =
+                                                                  unlistedWageRows(
+                                                                      wageWorkers,
+                                                                      group.key,
+                                                                      visibleProcessRows.map(
+                                                                          (
+                                                                              component,
+                                                                          ) =>
+                                                                              component.name,
+                                                                      ),
+                                                                  );
+                                                              /**
+                                                               * The table is padded out to a fixed
+                                                               * height so the sheet keeps its
+                                                               * shape, and so the floor has lines
+                                                               * to write names on.
+                                                               *
+                                                               * Everything else the settled copy
+                                                               * adds — the steps somebody typed in,
+                                                               * and the money at the foot — comes
+                                                               * out of that same budget. Padding on
+                                                               * top of them would push the sheet
+                                                               * onto a second page, and the blank
+                                                               * lines are of no use on a copy
+                                                               * nobody writes on.
+                                                               */
+                                                              const settleRowCount =
+                                                                  isSettledWageSheet
+                                                                      ? 1
+                                                                      : 0;
                                                               const blankProcessRows =
                                                                   Math.max(
                                                                       0,
                                                                       PROCESS_TABLE_STANDARD_ROW_COUNT -
-                                                                          visibleProcessRows.length,
+                                                                          visibleProcessRows.length -
+                                                                          typedRows.length -
+                                                                          settleRowCount,
                                                                   );
                                                               const processDensity =
                                                                   resolveProcessTableDensity(
@@ -5610,9 +5914,16 @@ export function ProductionBoardPage({
                                                               // No operations at all means the
                                                               // garment type has no rate card, not
                                                               // that the work is free — say so
-                                                              // instead of printing 0.00.
+                                                              // instead of printing 0.00. Read off
+                                                              // the rate card itself, never off
+                                                              // the rows left after the finished
+                                                              // copy drops the unpaid ones: a
+                                                              // sheet where nobody was paid is
+                                                              // priced all the same.
                                                               const isUnpricedGroup =
-                                                                  visibleProcessRows.length ===
+                                                                  group
+                                                                      .components
+                                                                      .length ===
                                                                   0;
                                                               const dozenCount =
                                                                   group.quantity >=
@@ -5685,8 +5996,19 @@ export function ProductionBoardPage({
                                                                                   />
                                                                               </div>
                                                                               <div className="p-page-header-col">
+                                                                                  {/*
+                                                                                      Named for what it is. The blank
+                                                                                      sheet going down to the floor and
+                                                                                      the one printed back out with the
+                                                                                      names and the money on it are the
+                                                                                      same layout, and telling the two
+                                                                                      apart from across a table used to
+                                                                                      mean reading the ผู้ทำ columns.
+                                                                                  */}
                                                                                   <h2 className="p-page-header-title">
-                                                                                      ใบสั่งผลิต
+                                                                                      {isSettledWageSheet
+                                                                                          ? 'ใบสั่งผลิต (ฉบับสมบูรณ์)'
+                                                                                          : 'ใบสั่งผลิต'}
                                                                                   </h2>
                                                                                   <p className="p-page-header-row">
                                                                                       <span className="p-page-header-label">
@@ -6157,10 +6479,7 @@ export function ProductionBoardPage({
                                                                                                   one is added — otherwise the paper a person is paid
                                                                                                   against would be missing the step they were paid for.
                                                                                               */}
-                                                                                              {typedWageRows(
-                                                                                                  wageWorkers,
-                                                                                                  group.key,
-                                                                                              ).map(
+                                                                                              {typedRows.map(
                                                                                                   (
                                                                                                       step,
                                                                                                   ) => (
@@ -6224,11 +6543,10 @@ export function ProductionBoardPage({
                                                                                                   ),
                                                                                               )}
                                                                                               {/*
-                                                                                                  No รวมค่าแรง and no
-                                                                                                  วิธีคิดคำนวณเงิน row.
-                                                                                                  The sheet goes to the
+                                                                                                  No total on the blank
+                                                                                                  sheet. It goes to the
                                                                                                   floor before the work
-                                                                                                  is done, so a total
+                                                                                                  is done, so a figure
                                                                                                   printed on it is what
                                                                                                   the bill was costed
                                                                                                   at, not what it paid
@@ -6236,16 +6554,76 @@ export function ProductionBoardPage({
                                                                                                   figure on the paper
                                                                                                   in their hand as the
                                                                                                   one they are owed.
-                                                                                                  The adding up happens
-                                                                                                  in คำนวนค่าแรง after
-                                                                                                  ห้องตรวจสอบ, off the
-                                                                                                  steps actually
-                                                                                                  ticked. The rate per
-                                                                                                  step stays: the floor
+                                                                                                  The rate per step
+                                                                                                  stays: the floor
                                                                                                   checks its own work
-                                                                                                  against it.
+                                                                                                  against it. The
+                                                                                                  finished copy below
+                                                                                                  is a different paper
+                                                                                                  — there the work is
+                                                                                                  done and the money
+                                                                                                  settled.
                                                                                               */}
                                                                                           </tbody>
+                                                                                          {isSettledWageSheet ? (
+                                                                                              <tfoot className="p-process-total">
+                                                                                                  {/*
+                                                                                                      This sheet's
+                                                                                                      money, closing
+                                                                                                      the column it
+                                                                                                      adds up — and
+                                                                                                      only this
+                                                                                                      sheet's. The
+                                                                                                      bill's own total
+                                                                                                      belongs to the
+                                                                                                      bill, and a
+                                                                                                      second figure
+                                                                                                      under this table
+                                                                                                      is one the
+                                                                                                      person holding
+                                                                                                      the sheet can
+                                                                                                      read as what
+                                                                                                      this table paid.
+
+                                                                                                      One row, too: a
+                                                                                                      busy sheet has
+                                                                                                      only a few
+                                                                                                      millimetres left
+                                                                                                      under its table,
+                                                                                                      and a second
+                                                                                                      line pushes the
+                                                                                                      signatures off
+                                                                                                      the page.
+                                                                                                  */}
+                                                                                                  <tr>
+                                                                                                      <td
+                                                                                                          colSpan={
+                                                                                                              2
+                                                                                                          }
+                                                                                                      >
+                                                                                                          รวมค่าแรงใบนี้
+                                                                                                          <span className="p-process-total-note">
+                                                                                                              นับเฉพาะ{' '}
+                                                                                                              {sheetWage.count.toLocaleString(
+                                                                                                                  'th-TH',
+                                                                                                              )}{' '}
+                                                                                                              รายการที่ทำและลงชื่อแล้ว
+                                                                                                          </span>
+                                                                                                      </td>
+                                                                                                      <td
+                                                                                                          colSpan={
+                                                                                                              2
+                                                                                                          }
+                                                                                                          className="p-process-total-amount"
+                                                                                                      >
+                                                                                                          ฿{' '}
+                                                                                                          {formatMoney(
+                                                                                                              sheetWage.total,
+                                                                                                          )}
+                                                                                                      </td>
+                                                                                                  </tr>
+                                                                                              </tfoot>
+                                                                                          ) : null}
                                                                                       </table>
                                                                                   </div>
 

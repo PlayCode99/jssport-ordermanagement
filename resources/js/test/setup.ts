@@ -17,3 +17,19 @@ if (!Element.prototype.hasPointerCapture) {
 if (!Element.prototype.scrollIntoView) {
     Element.prototype.scrollIntoView = () => undefined;
 }
+
+/**
+ * The same gap again, one layer up: a Radix popover is positioned by Floating
+ * UI, which watches its anchor with a ResizeObserver. jsdom has none, so the
+ * searchable pickers throw on open and a test can never see the list.
+ *
+ * A stub that observes nothing is enough — jsdom lays nothing out, so there
+ * is no resize for it to report either way.
+ */
+if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+    };
+}

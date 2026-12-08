@@ -8,6 +8,7 @@ use App\Enums\OrderStatus;
 use App\Enums\RoutingStatus;
 use App\Models\Order;
 use App\Models\OrderWageCalculation;
+use App\Support\Orders\QcInspection;
 
 class ListOrderWagesAction
 {
@@ -25,7 +26,9 @@ class ListOrderWagesAction
     public function execute(): array
     {
         $orders = Order::query()
-            ->with(['customer', 'branch'])
+            // routings come along because the date this list shows, and the
+            // round the wages fall in, is read off the QC step.
+            ->with(['customer', 'branch', 'routings'])
             ->whereIn('order_status', [OrderStatus::Shipping->value, OrderStatus::Completed->value])
             // Passing QC is what sends a bill here. A bill that reached
             // จัดส่ง another way has no finished work to pay for yet.
@@ -50,7 +53,11 @@ class ListOrderWagesAction
                     'job_name' => (string) ($order->job_name ?? ''),
                     'customer_name' => (string) ($order->customer?->customer_name ?? ''),
                     'branch_name' => (string) ($order->branch?->branch_name ?? ''),
-                    'due_date' => $order->due_date?->toIso8601String(),
+                    // The day ห้องตรวจสอบ finished with it — not the day it
+                    // was promised to the customer. This is the date the
+                    // wage round is counted from, so the list shows the
+                    // same one payroll pays against.
+                    'qc_completed_at' => QcInspection::completedAt($order)?->toIso8601String(),
                     'status' => $calculation?->status ?? OrderWageCalculation::STATUS_PENDING,
                     'total_wage' => (float) ($calculation?->total_wage ?? 0),
                     'completed_at' => $calculation?->completed_at?->toIso8601String(),

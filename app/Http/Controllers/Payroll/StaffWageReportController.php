@@ -37,6 +37,7 @@ class StaffWageReportController extends Controller
             'year' => ['nullable', 'integer', 'min:2000', 'max:2200'],
             'month' => ['nullable', 'integer', 'min:1', 'max:12'],
             'staff_id' => ['nullable', 'integer', 'exists:sewing_staff,id'],
+            'position_id' => ['nullable', 'integer', 'exists:sewing_positions,id'],
         ]);
 
         $now = now();
@@ -45,9 +46,18 @@ class StaffWageReportController extends Controller
         $year = isset($validated['year']) ? (int) $validated['year'] : (int) $now->year;
         $month = isset($validated['month']) ? (int) $validated['month'] : (int) $now->month;
         $staffId = isset($validated['staff_id']) ? (int) $validated['staff_id'] : null;
+        $positionId = isset($validated['position_id']) ? (int) $validated['position_id'] : null;
 
-        return Inertia::render('Payroll/WageReport', $listWages->execute($year, $month, $staffId) + [
-            'filters' => ['year' => $year, 'month' => $month, 'staff_id' => $staffId],
-        ]);
+        return Inertia::render(
+            'Payroll/WageReport',
+            $listWages->execute($year, $month, $staffId, $positionId) + [
+                'filters' => [
+                    'year' => $year,
+                    'month' => $month,
+                    'staff_id' => $staffId,
+                    'position_id' => $positionId,
+                ],
+            ],
+        );
     }
 }

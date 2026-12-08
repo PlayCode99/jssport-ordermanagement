@@ -4,6 +4,7 @@ namespace Tests\Feature\Payroll;
 
 use App\Domain\OrderManagement\Actions\CreateOrderAction;
 use App\Domain\Payroll\Actions\MapOrderWageWorkersAction;
+use App\Domain\Production\Actions\ProcessQcInspectionAction;
 use App\Enums\AccessRole;
 use App\Enums\OrderStatus;
 use App\Enums\RoutingStatus;
@@ -16,8 +17,10 @@ use App\Models\GarmentType;
 use App\Models\Order;
 use App\Models\OrderWageCalculation;
 use App\Models\OrderWageItem;
+use App\Models\SewingPosition;
 use App\Models\SewingStaff;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -53,9 +56,18 @@ class OrderWageCalculationTest extends TestCase
         ]);
     }
 
-    private function staff(string $name): SewingStaff
+    private function staff(string $name, ?SewingPosition $position = null): SewingStaff
     {
-        return SewingStaff::create(['name' => $name, 'is_active' => true]);
+        return SewingStaff::create([
+            'name' => $name,
+            'is_active' => true,
+            'sewing_position_id' => $position?->id,
+        ]);
+    }
+
+    private function position(string $name): SewingPosition
+    {
+        return SewingPosition::create(['name' => $name, 'is_active' => true]);
     }
 
     /**
@@ -137,6 +149,14 @@ class OrderWageCalculationTest extends TestCase
         return $order->fresh();
     }
 
+    /** Move the day ห้องตรวจสอบ passed the bill, which is the wage round. */
+    private function passedQcOn(Order $order, CarbonImmutable $day): void
+    {
+        $order->routings()
+            ->where('station_name', 'qc')
+            ->update(['status' => RoutingStatus::Completed, 'completed_at' => $day]);
+    }
+
     /**
      * @param  array<int, array<string, mixed>>  $overrides  keyed by operation name
      * @return array<int, array<string, mixed>>
@@ -175,6 +195,26 @@ class OrderWageCalculationTest extends TestCase
         $this->assertCount(1, $rows);
         $this->assertSame($order->order_code, $rows[0]['order_code']);
         $this->assertSame('pending', $rows[0]['status']);
+    }
+
+    public function test_the_list_shows_the_day_qc_finished_not_the_day_it_was_promised(): void
+    {
+        $order = $this->billPastQc();
+        // The bill was promised for the 20th; ห้องตรวจสอบ passed it on the 4th.
+        $passed = CarbonImmutable::parse('2026-12-04 16:30:00');
+        $this->passedQcOn($order, $passed);
+
+        $rows = $this->actingAs($this->owner())
+            ->get('/production/wages')
+            ->viewData('page')['props']['rows'];
+
+        // The promised date is what the customer was told; the counter is
+        // reading off work that is finished, and the round is cut on this.
+        $this->assertSame(
+            $passed->toIso8601String(),
+            $rows[0]['qc_completed_at'],
+        );
+        $this->assertArrayNotHasKey('due_date', $rows[0]);
     }
 
     public function test_a_bill_still_on_the_floor_does_not(): void
@@ -800,7 +840,7 @@ class OrderWageCalculationTest extends TestCase
         $this->assertEquals(0.0, $props['grand_total']);
     }
 
-    public function test_the_report_counts_the_month_the_reading_was_closed_in(): void
+    public function test_the_report_shows_nothing_for_a_round_the_bill_is_not_in(): void
     {
         $order = $this->billPastQc();
         $somchai = $this->staff('สมชาย');
@@ -812,13 +852,169 @@ class OrderWageCalculationTest extends TestCase
             ], true),
         )->assertSuccessful();
 
-        // Asked for a month it was not closed in.
+        // Asked for a month QC did not pass it in.
         $other = now()->subMonths(2);
         $props = $this->actingAs($this->owner())
             ->get("/reports/staff-wages?year={$other->year}&month={$other->month}")
             ->viewData('page')['props'];
 
         $this->assertSame([], $props['rows']);
+    }
+
+    public function test_the_round_is_the_month_qc_passed_not_the_month_the_reading_was_closed(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        // The floor finished it last month and the paper only reached the
+        // counter now. The work was done then, so that is the round it is
+        // paid in — otherwise a bill finished on the last day of a month
+        // falls into the next one and the floor is paid a month late.
+        $passed = CarbonImmutable::now()->subMonth()->startOfMonth()->addDays(9);
+        $this->passedQcOn($order, $passed);
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $inQcMonth = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$passed->year}&month={$passed->month}")
+            ->viewData('page')['props'];
+
+        $this->assertCount(1, $inQcMonth['rows']);
+        $this->assertSame('สมชาย', $inQcMonth['rows'][0]['name']);
+        $this->assertSame(
+            $passed->toIso8601String(),
+            $inQcMonth['rows'][0]['orders'][0]['qc_completed_at'],
+        );
+
+        // And nothing at all in the month the counter happened to read it.
+        $read = now();
+        $inReadingMonth = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$read->year}&month={$read->month}")
+            ->viewData('page')['props'];
+
+        $this->assertSame([], $inReadingMonth['rows']);
+
+        // The filter offers the round the money is actually in.
+        $this->assertSame([$passed->format('Y-m')], $inQcMonth['months']);
+    }
+
+    public function test_a_bill_sent_back_and_passed_again_is_paid_in_the_later_round(): void
+    {
+        $order = $this->billPastQc();
+        $somchai = $this->staff('สมชาย');
+
+        // It passed two months ago, came back for rework, and passed again
+        // today. The money is for the work that was finally accepted.
+        $firstPass = CarbonImmutable::now()->subMonths(2)->startOfMonth()->addDays(4);
+        $this->passedQcOn($order, $firstPass);
+
+        (new ProcessQcInspectionAction)->execute(
+            $order->fresh(),
+            'pass',
+            $this->owner()->id,
+        );
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order->fresh(), [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $old = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$firstPass->year}&month={$firstPass->month}")
+            ->viewData('page')['props'];
+
+        $this->assertSame([], $old['rows']);
+
+        $now = now();
+        $latest = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}")
+            ->viewData('page')['props'];
+
+        $this->assertCount(1, $latest['rows']);
+    }
+
+    public function test_the_report_can_be_narrowed_to_one_trade(): void
+    {
+        $order = $this->billPastQc();
+        $sewing = $this->position('ช่างเย็บ');
+        $cutting = $this->position('ช่างตัด');
+        $somchai = $this->staff('สมชาย', $cutting);
+        $somying = $this->staff('สมหญิง', $sewing);
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+                'เย็บ' => ['is_done' => true, 'staff_ids' => [$somying->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $now = now();
+        $props = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}&position_id={$cutting->id}")
+            ->viewData('page')['props'];
+
+        // Forty hands on the books: reading the whole round to find the
+        // ช่างตัด is the slow way round, and the money shown has to be
+        // theirs alone or the total at the foot is somebody else's.
+        $this->assertCount(1, $props['rows']);
+        $this->assertSame('สมชาย', $props['rows'][0]['name']);
+        $this->assertSame(
+            $props['rows'][0]['total_wage'],
+            $props['grand_total'],
+        );
+
+        // And the screen is given the trades to offer, with each name's own
+        // trade beside it so the list can be cut down without asking again.
+        $this->assertSame(
+            ['ช่างเย็บ', 'ช่างตัด'],
+            array_column($props['positions'], 'name'),
+        );
+        $this->assertSame(
+            $cutting->id,
+            collect($props['staff'])->firstWhere('name', 'สมชาย')['position_id'],
+        );
+    }
+
+    public function test_a_trade_nobody_was_paid_in_shows_an_empty_round(): void
+    {
+        $order = $this->billPastQc();
+        $cutting = $this->position('ช่างตัด');
+        $sewing = $this->position('ช่างเย็บ');
+        $somchai = $this->staff('สมชาย', $cutting);
+        $this->staff('สมหญิง', $sewing);
+
+        $this->actingAs($this->owner())->postJson(
+            "/production/wages/{$order->id}",
+            $this->payload($order, [
+                'ตัด' => ['is_done' => true, 'staff_ids' => [$somchai->id]],
+            ], true),
+        )->assertSuccessful();
+
+        $now = now();
+        $props = $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}&position_id={$sewing->id}")
+            ->viewData('page')['props'];
+
+        $this->assertSame([], $props['rows']);
+        $this->assertEquals(0.0, $props['grand_total']);
+    }
+
+    public function test_a_position_the_shop_does_not_keep_is_refused(): void
+    {
+        $this->billPastQc();
+
+        $now = now();
+        $this->actingAs($this->owner())
+            ->get("/reports/staff-wages?year={$now->year}&month={$now->month}&position_id=999999")
+            ->assertSessionHasErrors('position_id');
     }
 
     public function test_the_report_can_be_narrowed_to_one_person(): void
